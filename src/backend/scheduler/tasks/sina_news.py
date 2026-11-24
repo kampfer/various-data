@@ -131,6 +131,9 @@ def _insert_feeds(conn, feeds: list[dict]) -> int:
             url=item["docurl"],
             significance=0,
         )
+        existing.add(sina_id)
+        if news_id is None:
+            continue
 
         for tag in item.get("tag") or []:
             tag_name = tag["name"]
@@ -144,7 +147,6 @@ def _insert_feeds(conn, feeds: list[dict]) -> int:
                 )
             db.link_news_tag(conn, news_id, tag_id)
 
-        existing.add(sina_id)
         inserted += 1
 
     return inserted

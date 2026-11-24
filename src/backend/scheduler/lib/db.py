@@ -74,7 +74,8 @@ CREATE TABLE IF NOT EXISTS sf_news (
     content VARCHAR NOT NULL,
     url VARCHAR NOT NULL,
     significance INTEGER NOT NULL,
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    UNIQUE (sina_id)
 );
 
 CREATE TABLE IF NOT EXISTS sf_tag (
@@ -165,14 +166,18 @@ def insert_news(
     content: str,
     url: str,
     significance: int = 0,
-) -> int:
+) -> int | None:
+    """写入一条快讯；sina_id 已存在时忽略写入并返回 None。"""
+
     cursor = conn.execute(
         """
-        INSERT INTO sf_news (sina_id, create_time, content, url, significance)
+        INSERT OR IGNORE INTO sf_news (sina_id, create_time, content, url, significance)
         VALUES (?, ?, ?, ?, ?)
         """,
         (sina_id, create_time, content, url, significance),
     )
+    if cursor.rowcount == 0:
+        return None
     return int(cursor.lastrowid)
 
 

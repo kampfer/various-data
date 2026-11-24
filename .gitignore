@@ -13,3 +13,4 @@ nohup.out
 .venv/
 **/.hypothesis
 **/.pytest_cache
+.screenshot

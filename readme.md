@@ -16,6 +16,7 @@
 - 失败按 `max_attempts` / `interval_seconds` 重试，重试记录仍挂在同一条运行记录上。
 - 启动时按水位补账：可回溯任务合并补跑，不可回溯任务记 `lost` 并立即告警。
 - 进程收到 SIGINT 时先停调度器，再停消费者与管理服务，不遗留半执行状态。
+- 管理页提供按需数据检查：以只读方式扫描业务库，检查结构约束、字段语义与完整性，逐项列出并标记通过/异常，结果一次性返回、不落库。
 
 ## 目录结构
 
@@ -25,6 +26,8 @@ src/
     pyproject.toml             依赖清单
     uv.lock
     admin/                     管理 API（FastAPI + 线程内 uvicorn）
+      checks/                  数据检查器（只读业务库，结果不落库）
+      sql_console.py           只读 SQL 查询（白名单 + 5 秒超时 + 行数上限）
     scheduler/                 调度器
       main.py                  入口
       config.py                路径、时区、重试、SMTP
@@ -38,7 +41,9 @@ src/
       config.local.example.yaml
   frontEnd/                    管理页面（React 18 + antd 5）
     dist/                      构建产物（git 忽略）
-deploy/                        打包与部署脚本
+deploy/                        打包、部署与远程备份脚本
+  backup_remote_db.ps1         远程快照并断点续传下载业务库
+scripts/                       数据修复与结构校验脚本
 tests/                         后端测试
 data/                          业务库与调度账本（git 忽略）
 log/                           运行日志
@@ -50,7 +55,7 @@ backup/                        数据库备份
 - Python 3.12+
 - [uv](https://docs.astral.sh/uv/)
 - Node.js 20+ 与 npm（仅构建前端时需要）
-- PuTTY（仅使用 `deploy_remote.ps1` 的密码模式时需要）
+- PuTTY（使用 `deploy_remote.ps1` 或 `backup_remote_db.ps1` 的密码模式时需要）
 
 ## 快速开始
 
@@ -118,16 +123,25 @@ cp src/backend/scheduler/config.local.example.yaml src/backend/scheduler/config.
 - 日志：`log/scheduler.log`
 - 备份：`backup/`
 
+快讯唯一性：新库的 `sf_news.sina_id` 带唯一约束，写入冲突会被忽略。存量库需先停调度，再执行修复脚本：默认 dry-run 预览；加 `--apply` 时脚本会先创建带时间戳的备份，再清洗重复、空正文与空名标签并创建唯一索引。
+
+```bash
+uv run --project src/backend python scripts/repair_sina_duplicates.py --db data/various_data.db
+uv run --project src/backend python scripts/repair_sina_duplicates.py --db data/various_data.db --apply
+```
+
 ## 后台管理
 
-页面包含四个区域：
+页面包含六个区域：
 
 - 概览：待执行、待重试、运行中、今日成功/失败、环境与账本路径
 - 任务：cron、补跑策略、重试参数、下次触发、水位、最近一次结果
 - 运行记录：分页与筛选、错误详情、重试失败记录、取消待执行、按天清理历史
+- 数据检查：手动触发新浪快讯检查，逐项标记通过/异常，展示级别统计、扫描范围与发现项明细；只读业务库，结果不落库
+- SQL 查询：执行单条 `SELECT / WITH / EXPLAIN` 查看样本与临时统计；只读连接，5 秒超时，最多 500 行
 - 日志：`log/scheduler.log` 尾部，可调行数并自动刷新
 
-四个写操作分别对应：立即执行、重试失败、取消待执行、按天数清理历史。
+写操作仍是四个：立即执行、重试失败、取消待执行、按天数清理历史；数据检查与 SQL 查询均为只读操作，不写入任何库。
 
 页面不提供登录鉴权，默认只绑定回环地址；需要远程访问时应通过 SSH 隧道或防火墙限制来源。
 
@@ -137,6 +151,24 @@ cp src/backend/scheduler/config.local.example.yaml src/backend/scheduler/config.
 - `job_state`：每个任务的触发水位，用于启动补账。
 - 同一 `job_id + scheduled_at` 只入账一次；终态记录保留 90 天，启动时清理。
 - 人工重试失败记录时，`attempt` 会回写到 `max_attempts - 1`，只额外授予一次尝试机会。
+
+## 数据库备份
+
+自动备份由 `db_backup` 任务完成，每月 1 日写入 `backup/<源库名>_YYYYMMDD.db`。
+
+需要临时把远程业务库拉到本地时，用 `deploy/backup_remote_db.ps1`：
+
+```powershell
+cd "d:\Git仓库\leek\various-data"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\backup_remote_db.ps1
+
+# 指定地址、用户与端口
+.\deploy\backup_remote_db.ps1 -HostName 192.168.1.10 -User android -Port 2222
+```
+
+执行流程：服务端用 SQLite 备份 API 生成一致性快照 → `PRAGMA quick_check` → gzip → `psftp` 单会话断点续传下载 → 本地 SHA256 与服务端比对 → 清理远程临时文件。输出为 `backup/various_data-remote-<时间戳>.db.gz`，校验通过前不会写入该目录。
+
+可用参数：`-RemoteDir`、`-RemoteDb`、`-LocalDir`、`-KeepRemoteSnapshot`。脚本只读远程业务库，不修改、不删除数据库文件。
 
 ## 打包与部署
 

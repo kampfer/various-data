@@ -1,4 +1,4 @@
-import type { RunStatus, TriggerKind } from './types';
+import type { CheckLevel, RunStatus, TriggerKind } from './types';
 
 export const STATUS_LABELS: Record<RunStatus, string> = {
     pending: '待执行',
@@ -25,4 +25,16 @@ export const TRIGGER_LABELS: Record<TriggerKind, string> = {
     catchup: '补跑',
     manual: '手动',
     retry: '重试',
+};
+
+export const CHECK_LEVEL_LABELS: Record<CheckLevel, string> = {
+    error: '错误',
+    warning: '警告',
+    info: '信息',
+};
+
+export const CHECK_LEVEL_COLORS: Record<CheckLevel, string> = {
+    error: 'red',
+    warning: 'orange',
+    info: 'blue',
 };

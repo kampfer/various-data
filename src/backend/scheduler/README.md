@@ -63,6 +63,8 @@ src/backend/
   uv.lock
   .venv/                  依赖环境（git 忽略）
   admin/                  管理 API：FastAPI 路由与 uvicorn 线程封装
+    checks/               数据检查器：只读业务库，结果一次性返回
+    sql_console.py        只读 SQL 查询：白名单、5 秒超时、最多 500 行
   scheduler/
     main.py               入口：装配 APScheduler、启动消费者
     config.py             路径、时区、重试默认值、SMTP
@@ -106,7 +108,7 @@ src/frontEnd/dist/        前端构建产物（git 忽略）
 
 ## 后台管理
 
-管理服务与调度器同进程，默认监听 `127.0.0.1:8787`，只读调度账本，不访问业务库。
+管理服务与调度器同进程，默认监听 `127.0.0.1:8787`，账本读写仅限调度账本；数据检查以只读方式访问业务库，不写入任何数据。
 
 ### 构建与开发
 
@@ -131,6 +133,8 @@ npm run dev        # 开发模式：3001 端口，/api 代理到 127.0.0.1:8787
 - 任务：cron、可补属性、重试参数、下次触发、触发水位、最近一次结果。
 - 运行记录：分页与筛选、错误详情、重试失败记录、取消待执行、按天数清理历史。
 - 日志：`log/scheduler.log` 尾部，可调行数并支持自动刷新。
+- 数据检查：手动触发新浪快讯检查，查看级别统计、扫描范围与发现项明细；结果不落库。
+- SQL 查询：执行单条 `SELECT / WITH / EXPLAIN`，只读连接、5 秒超时、最多 500 行，查询与结果不落库。
 
 ### 访问范围
 
@@ -188,4 +192,11 @@ sudo bash deploy/install.sh upgrade    # 重新上传代码后同步依赖并重
 ```bash
 uv run --project src/backend python scripts/check_task_schema.py   # 与冻结模型比对 PRAGMA，差异为空时退出码 0
 uv run --project src/backend python scripts/check_omo_parser.py    # 用 data/omo/html 的历史样本回归解析
+```
+
+新建库的 `sf_news.sina_id` 带唯一约束，重复写入会被忽略。存量库需先停止调度，再执行修复脚本（默认 dry-run；`--apply` 会先自动备份，再写入）：
+
+```bash
+uv run --project src/backend python scripts/repair_sina_duplicates.py --db data/various_data.db
+uv run --project src/backend python scripts/repair_sina_duplicates.py --db data/various_data.db --apply
 ```

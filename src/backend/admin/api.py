@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Protocol
@@ -17,6 +18,14 @@ from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from admin.checks import Checker, default_checkers, failed_report
+from admin.sql_console import (
+    SQL_DEFAULT_LIMIT,
+    SQL_MAX_LIMIT,
+    SqlValidationError,
+    execute_query,
+    validate_sql,
+)
 from scheduler.config import Config, now, now_iso, to_iso
 from scheduler.registry import JobSpec
 from scheduler.store import (
@@ -52,10 +61,18 @@ class AdminContext:
     started_at: datetime
     log_path: Path
     static_dir: Path
+    checkers: list[Checker] = field(default_factory=default_checkers)
 
 
 class CleanupRequest(BaseModel):
     days: int = Field(ge=1, le=MAX_CLEANUP_DAYS, description="保留天数")
+
+
+class SqlQueryRequest(BaseModel):
+    sql: str = Field(min_length=1, max_length=20000, description="单条只读 SQL")
+    limit: int = Field(
+        default=SQL_DEFAULT_LIMIT, ge=1, le=SQL_MAX_LIMIT, description="返回行数上限"
+    )
 
 
 def _describe_cron(cron: dict) -> str:
@@ -109,6 +126,11 @@ def create_app(context: AdminContext) -> FastAPI:
     store = context.store
     registry = context.registry
     runner = context.runner
+    checkers = {checker.id: checker for checker in context.checkers}
+    check_locks = {checker_id: threading.Lock() for checker_id in checkers}
+    app.state.check_locks = check_locks
+    sql_lock = threading.Lock()
+    app.state.sql_lock = sql_lock
 
     def find_spec(job_id: str) -> JobSpec:
         for spec in registry:
@@ -209,6 +231,51 @@ def create_app(context: AdminContext) -> FastAPI:
             "lines": content,
             "error": error,
         }
+
+    @app.get("/api/checks")
+    def checks() -> list[dict]:
+        return [
+            {
+                "id": checker.id,
+                "name": checker.name,
+                "description": checker.description,
+            }
+            for checker in checkers.values()
+        ]
+
+    @app.post("/api/checks/{checker_id}/run")
+    def run_check(checker_id: str) -> dict:
+        checker = checkers.get(checker_id)
+        if checker is None:
+            raise HTTPException(status_code=404, detail=f"未注册的检查器: {checker_id}")
+
+        lock = check_locks[checker_id]
+        if not lock.acquire(blocking=False):
+            raise HTTPException(
+                status_code=409, detail=f"检查器 {checker_id} 正在执行，请稍后再试"
+            )
+        try:
+            report = checker.run(context.config.db_path)
+        except Exception as exc:
+            logger.exception("数据检查执行失败 checker=%s", checker_id)
+            report = failed_report(checker_id, f"{type(exc).__name__}: {exc}")
+        finally:
+            lock.release()
+        return report.to_dict()
+
+    @app.post("/api/sql")
+    def run_sql(payload: SqlQueryRequest) -> dict:
+        try:
+            statement = validate_sql(payload.sql)
+        except SqlValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        if not sql_lock.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="已有查询在执行，请稍后再试")
+        try:
+            return execute_query(context.config.db_path, statement, payload.limit)
+        finally:
+            sql_lock.release()
 
     @app.post("/api/jobs/{job_id}/run")
     def run_job(job_id: str) -> dict:

@@ -86,3 +86,51 @@ export interface ActionResponse {
     cutoff?: string;
     message?: string;
 }
+
+export type CheckLevel = 'error' | 'warning' | 'info';
+
+export interface CheckerItem {
+    id: string;
+    name: string;
+    description: string;
+}
+
+export interface CheckItem {
+    code: string;
+    level: CheckLevel;
+    title: string;
+    description: string;
+    metric: string;
+    value: number | null;
+    threshold: number | null;
+    passed: boolean;
+    detail: string;
+}
+
+export interface CheckSummary {
+    error: number;
+    warning: number;
+    info: number;
+}
+
+export interface CheckReport {
+    checker: string;
+    status: 'success' | 'failed';
+    checked_at: string;
+    duration_ms: number;
+    scope: Record<string, string | number | null>;
+    summary: CheckSummary;
+    items: CheckItem[];
+    error: string | null;
+}
+
+export type SqlCell = string | number | null;
+
+export interface SqlQueryResult {
+    columns: string[];
+    rows: SqlCell[][];
+    row_count: number;
+    truncated: boolean;
+    duration_ms: number;
+    error: string | null;
+}

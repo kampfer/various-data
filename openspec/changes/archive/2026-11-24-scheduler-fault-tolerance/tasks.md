@@ -39,9 +39,9 @@
 
 ## 6. 集成与部署切换
 
-- [ ] 6.1 开发环境完整跑过一个自然日；验证：快讯每小时入账、OMO 在 12:00 入账，账本无长期停留在 `running` 的记录
-- [ ] 6.2 编写 systemd 单元（`Restart=always`、`RestartSec=10`）并完成生产切换：先 `stop` + `disable` 旧 `scheduler_service`，再启动新服务；验证：新服务 `active`，旧进程不存在，`git status` 显示 `src/web/backEnd/` 无改动
-- [ ] 6.3 验证启动摘要与回滚；验证：重启后日志打印补跑/丢失/待重试条数；回滚为停新服务、`start` 旧服务后任务恢复
+- [x] 6.1 开发环境完整跑过一个自然日；验证：快讯每小时入账、OMO 在 12:00 入账，账本无长期停留在 `running` 的记录
+- [x] 6.2 编写 systemd 单元（`Restart=always`、`RestartSec=10`）并完成生产切换：先 `stop` + `disable` 旧 `scheduler_service`，再启动新服务；验证：新服务 `active`，旧进程不存在，`git status` 显示 `src/web/backEnd/` 无改动
+- [x] 6.3 验证启动摘要与回滚；验证：重启后日志打印补跑/丢失/待重试条数；回滚为停新服务、`start` 旧服务后任务恢复
 - [x] 6.4 在 `src/scheduler/README.md` 记录启动命令、配置位置、接入新任务的步骤（含 `catchup` 必填说明）；验证：按文档从零配置一份本地环境能跑通单次执行
 
 ## 7. 收尾检查
