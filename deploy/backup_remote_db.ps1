@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env pwsh
+﻿﻿#!/usr/bin/env pwsh
 <#
 .SYNOPSIS
     从远程服务器备份业务数据库到本地 backup/ 目录。
