@@ -253,8 +253,11 @@ sudo bash deploy/install.sh logs 200
 SERVICE_MODE=process sudo bash deploy/install.sh install
 ```
 
-进程模式无法自动注册开机自启，需要外部配合：
+进程模式安装时会自动注册开机自启：写入 `/etc/init.d/various-data-scheduler`，并执行 `update-rc.d defaults`（或 `chkconfig --add`），同时在 `/etc/rc.local` 的 `exit 0` 之前追加启动命令（重复执行不会重复写入）。
 
-- Linux Deploy：启用 Autostart，或把 Init 类型切换为 systemd 后重新执行 `install`
-- 在 `/etc/rc.local` 等启动脚本末尾加入 `bash /srv/various-data-scheduler/deploy/install.sh start`
-- Android 侧把 Linux Deploy 加入电池优化白名单
+容器/Android 侧仍需满足以下条件才能保证重启后自动拉起：
+
+- Linux Deploy：启用 Autostart；Init 类型为 `sysv` 时会执行 `/etc/init.d`，为 `run-parts` 时需把运行路径指向 `/etc/rc.local` 或 `/etc/init.d`（改用 `systemd` 类型则无需额外配置）
+- Android 侧把 Linux Deploy 加入电池优化白名单，避免后台被系统清理
+
+`uninstall` 在进程模式下会同时移除 init 脚本、rc*.d 启动链接与 `/etc/rc.local` 中的启动行。

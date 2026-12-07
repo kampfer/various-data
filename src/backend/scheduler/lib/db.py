@@ -131,6 +131,10 @@ def set_app_state(conn: sqlite3.Connection, name: str, value: str) -> None:
     )
 
 
+def delete_app_state(conn: sqlite3.Connection, name: str) -> None:
+    conn.execute("DELETE FROM app_state WHERE name = ?", (name,))
+
+
 # --------------------------------------------------------------- 新浪快讯
 
 

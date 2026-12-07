@@ -208,7 +208,13 @@ switch ($SudoMode) {
     "nopasswd" { Invoke-Remote "sudo -n bash -c '$Setup'" }
     "interactive" { Invoke-Remote "sudo bash -c '$Setup'" -Interactive }
 }
-Invoke-Remote "cd '$RemoteDir/various-data-scheduler' && bash deploy/install.sh status"
+# 进程模式下服务由 root 启动，普通用户看不到 /proc/<pid>、kill -0 也会被拒绝，status 必须用同样的权限执行
+$StatusCmd = "cd $RemoteDir/various-data-scheduler && bash deploy/install.sh status"
+switch ($SudoMode) {
+    "none" { Invoke-Remote $StatusCmd }
+    "nopasswd" { Invoke-Remote "sudo -n bash -c '$StatusCmd'" }
+    "interactive" { Invoke-Remote "sudo bash -c '$StatusCmd'" -Interactive }
+}
 
 Write-Host "==> 健康检查"
 Invoke-RemoteCapture "curl -fsS --max-time 5 http://127.0.0.1:8787/api/health || echo '健康检查未通过：可能已关闭管理服务或改过端口'"

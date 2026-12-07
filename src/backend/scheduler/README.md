@@ -174,7 +174,7 @@ cd /srv/various-data-scheduler
 sudo bash deploy/install.sh install
 ```
 
-`install` 会同步依赖、生成 `config.local.yaml`、写入 systemd 单元并开机自启。日常操作：
+`install` 会同步依赖、生成 `config.local.yaml`、注册开机自启（systemd 模式下写入单元并 `enable`；无 systemd 时写入 `/etc/init.d/various-data-scheduler` 与 `/etc/rc.local`，依赖容器的 init 配置执行）。日常操作：
 
 ```bash
 sudo bash deploy/install.sh start|stop|restart|status

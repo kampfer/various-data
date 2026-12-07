@@ -102,7 +102,11 @@ def add_file(archive: zipfile.ZipFile, path: Path) -> None:
     info.compress_type = zipfile.ZIP_DEFLATED
     mode = 0o755 if path.suffix == ".sh" else 0o644
     info.external_attr = (mode | 0o100000) << 16
-    archive.writestr(info, path.read_bytes())
+    data = path.read_bytes()
+    # Windows 上编辑过的脚本可能是 CRLF，Linux 执行时会因 \r 报错，打包时统一成 LF
+    if path.suffix == ".sh":
+        data = data.replace(b"\r\n", b"\n")
+    archive.writestr(info, data)
 
 
 def main(argv: list[str] | None = None) -> int:

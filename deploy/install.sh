@@ -9,6 +9,9 @@ APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 PROJECT_DIR="$APP_DIR/src/backend"
 SERVICE_PATH="/etc/systemd/system/${APP_NAME}.service"
 ENV_PATH="/etc/default/${APP_NAME}"
+INIT_SCRIPT="/etc/init.d/${APP_NAME}"
+RC_LOCAL_PATH="/etc/rc.local"
+RC_LOCAL_MARK="# various-data-scheduler: 开机自启"
 PID_FILE="$APP_DIR/log/scheduler.pid"
 LOG_FILE="$APP_DIR/log/scheduler.log"
 STDOUT_FILE="$APP_DIR/log/stdout.log"
@@ -142,14 +145,111 @@ install_unit() {
         "$SCRIPT_DIR/various-data-scheduler.service.template" >"$SERVICE_PATH"
     chmod 644 "$SERVICE_PATH"
     systemctl daemon-reload
-    systemctl enable "$APP_NAME"
+    if systemctl enable "$APP_NAME" >/dev/null 2>&1; then
+        echo "    已注册开机自启: systemctl enable $APP_NAME"
+    else
+        echo "    systemctl enable 失败，请检查 systemd 是否正常运行" >&2
+    fi
+}
+
+install_process_autostart() {
+    echo "==> 注册开机自启（进程模式）"
+    cat >"$INIT_SCRIPT" <<EOF
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          ${APP_NAME}
+# Required-Start:    \$local_fs \$network \$remote_fs
+# Required-Stop:     \$local_fs \$network \$remote_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: various-data scheduler
+# Description:       various-data scheduler (process mode)
+### END INIT INFO
+
+case "\$1" in
+    start|stop|restart|status)
+        exec bash "${SCRIPT_DIR}/install.sh" "\$1"
+        ;;
+    *)
+        echo "用法: \$0 {start|stop|restart|status}" >&2
+        exit 1
+        ;;
+esac
+EOF
+    chmod +x "$INIT_SCRIPT"
+
+    if command -v update-rc.d >/dev/null 2>&1; then
+        if update-rc.d "$APP_NAME" defaults >/dev/null 2>&1; then
+            echo "    已注册 SysV 启动项: update-rc.d defaults"
+        else
+            echo "    update-rc.d 执行失败，开机自启将依赖 $RC_LOCAL_PATH" >&2
+        fi
+    elif command -v chkconfig >/dev/null 2>&1; then
+        if chkconfig --add "$APP_NAME" >/dev/null 2>&1; then
+            echo "    已注册 SysV 启动项: chkconfig --add"
+        else
+            echo "    chkconfig 执行失败，开机自启将依赖 $RC_LOCAL_PATH" >&2
+        fi
+    else
+        echo "    未找到 update-rc.d / chkconfig，开机自启将依赖 $RC_LOCAL_PATH"
+    fi
+
+    if [[ ! -f "$RC_LOCAL_PATH" ]]; then
+        printf '#!/bin/sh\n' >"$RC_LOCAL_PATH"
+        chmod 755 "$RC_LOCAL_PATH"
+    fi
+    if grep -qF "$RC_LOCAL_MARK" "$RC_LOCAL_PATH"; then
+        echo "    $RC_LOCAL_PATH 已包含启动命令，跳过"
+        return
+    fi
+    local line
+    line="bash \"${SCRIPT_DIR}/install.sh\" start >/dev/null 2>&1 || true ${RC_LOCAL_MARK}"
+    local tmp
+    tmp="$(mktemp)"
+    if grep -qE '^[[:space:]]*exit[[:space:]]+0[[:space:]]*$' "$RC_LOCAL_PATH"; then
+        # 插到 exit 0 之前，避免启动命令被提前退出跳过
+        awk -v line="$line" '
+            !done && /^[[:space:]]*exit[[:space:]]+0[[:space:]]*$/ { print line; done = 1 }
+            { print }
+        ' "$RC_LOCAL_PATH" >"$tmp"
+    else
+        cp "$RC_LOCAL_PATH" "$tmp"
+        printf '%s\n' "$line" >>"$tmp"
+    fi
+    cat "$tmp" >"$RC_LOCAL_PATH"
+    rm -f "$tmp"
+    echo "    已在 $RC_LOCAL_PATH 写入启动命令"
+}
+
+remove_process_autostart() {
+    if [[ -f "$INIT_SCRIPT" ]]; then
+        if command -v update-rc.d >/dev/null 2>&1; then
+            update-rc.d -f "$APP_NAME" remove >/dev/null 2>&1 || true
+        elif command -v chkconfig >/dev/null 2>&1; then
+            chkconfig --del "$APP_NAME" >/dev/null 2>&1 || true
+        fi
+        rm -f "$INIT_SCRIPT"
+    fi
+    if [[ -f "$RC_LOCAL_PATH" ]] && grep -qF "$RC_LOCAL_MARK" "$RC_LOCAL_PATH"; then
+        local tmp
+        tmp="$(mktemp)"
+        grep -vF "$RC_LOCAL_MARK" "$RC_LOCAL_PATH" >"$tmp" || true
+        cat "$tmp" >"$RC_LOCAL_PATH"
+        rm -f "$tmp"
+    fi
 }
 
 process_pid() {
     [[ -f "$PID_FILE" ]] || return 1
     local pid
     pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-    [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null || return 1
+    [[ -n "$pid" ]] || return 1
+    # 服务可能由 root 启动，普通用户 kill -0 会因权限返回 EPERM，优先用 /proc 判断存活
+    if [[ -d "/proc/$pid" ]]; then
+        echo "$pid"
+        return 0
+    fi
+    kill -0 "$pid" 2>/dev/null || return 1
     echo "$pid"
 }
 
@@ -168,7 +268,10 @@ process_start() {
         set +a
         exec nohup "$SCRIPT_DIR/run.sh"
     ) >>"$STDOUT_FILE" 2>&1 &
-    echo $! >"$PID_FILE"
+    local started_pid=$!
+    printf '%s\n' "$started_pid" >"$PID_FILE"
+    # root 的 umask 可能让 PID 文件不可被运行用户读取，显式放开读权限
+    chmod 644 "$PID_FILE" 2>/dev/null || true
 
     sleep 2
     if pid="$(process_pid)"; then
@@ -254,11 +357,10 @@ show_summary() {
 print_autostart_hint() {
     cat <<EOF
 
-当前环境没有可用的 systemd，无法自动注册开机自启。可选做法：
-  1. Linux Deploy 设置里启用 Autostart，并把 Init 类型切换为 systemd（切换后重新执行 install）
-  2. 在当前 init 的启动脚本（如 /etc/rc.local）末尾加入：
-       bash $SCRIPT_DIR/install.sh start
-  3. Android 侧把 Linux Deploy 加入电池优化白名单，避免后台被系统清理
+进程模式已自动写入 SysV 启动项与 $RC_LOCAL_PATH，若重启后仍未启动，请检查：
+  1. Linux Deploy 的 Init 类型：sysv 会执行 /etc/init.d，run-parts 需把路径指向
+     $RC_LOCAL_PATH 或 /etc/init.d；建议直接切换为 systemd 后重新执行 install
+  2. Android 侧确认 Linux Deploy 已开启 Autostart，并加入电池优化白名单
 EOF
 }
 
@@ -277,6 +379,7 @@ cmd_install() {
         # 已存在旧进程时先停再起，保证重新部署后运行的是新代码
         process_stop || true
         process_start
+        install_process_autostart
     fi
     show_summary
     if [[ "$MODE" != "systemd" ]]; then
@@ -295,6 +398,7 @@ cmd_upgrade() {
     else
         process_stop
         process_start
+        install_process_autostart
         process_status || true
     fi
 }
@@ -366,7 +470,8 @@ cmd_uninstall() {
         echo "已移除 systemd 单元；data/log/backup 与代码目录保留，如需彻底清理请手动删除"
     else
         process_stop
-        echo "已停止进程；data/log/backup 与代码目录保留，如需彻底清理请手动删除"
+        remove_process_autostart
+        echo "已停止进程并移除开机自启项；data/log/backup 与代码目录保留，如需彻底清理请手动删除"
     fi
 }
 
