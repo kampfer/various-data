@@ -217,10 +217,14 @@ def main(argv: list[str] | None = None) -> int:
     logger.info("调度器启动（Ctrl+C 或 SIGTERM 退出）")
     previous_sigterm = signal.getsignal(signal.SIGTERM)
     signal.signal(signal.SIGTERM, _handle_sigterm)
+    stop_reason = "收到退出信号"
     try:
         scheduler.start()
     except (KeyboardInterrupt, SystemExit):
         logger.info("收到退出信号，正在停止调度器")
+    except BaseException:
+        stop_reason = "异常退出"
+        raise
     finally:
         try:
             scheduler.shutdown(wait=False)
@@ -231,6 +235,7 @@ def main(argv: list[str] | None = None) -> int:
             admin_server.stop()
         signal.signal(signal.SIGTERM, previous_sigterm)
         logger.info("调度器已停止")
+        notifier.notify_stopped(config.mode, stop_reason)
 
     return 0
 

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from email.mime.text import MIMEText
 from email.utils import formataddr
 
-from scheduler.config import SmtpSettings
+from scheduler.config import SmtpSettings, now_iso
 from scheduler.registry import CATCHUP_BACKFILL, JobSpec
 
 logger = logging.getLogger("scheduler")
@@ -120,4 +120,17 @@ class Notifier:
             ]
         )
         subject = f"[various-data][丢失] {spec.name} ({spec.id})"
+        return self.send(subject, body)
+
+    def notify_stopped(self, mode: str, reason: str) -> DeliveryResult:
+        body = "\n".join(
+            [
+                f"运行模式: {mode}",
+                f"停止时间: {now_iso()}",
+                f"停止原因: {reason}",
+                "",
+                "调度器进程已退出，停机期间错过的触发由下次启动时的补跑逻辑处理。",
+            ]
+        )
+        subject = f"[various-data][停止] 调度器已停止（{mode}）"
         return self.send(subject, body)

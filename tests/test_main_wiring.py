@@ -80,7 +80,15 @@ def _patch(monkeypatch: pytest.MonkeyPatch, events: list[str], captured: dict, a
     monkeypatch.setattr(
         main_module, "Runner", lambda *args, **kwargs: FakeRunner(*args, events=events, **kwargs)
     )
-    monkeypatch.setattr(main_module, "Notifier", lambda smtp: object())
+
+    class FakeNotifier:
+        def __init__(self, smtp):
+            self.smtp = smtp
+
+        def notify_stopped(self, mode, reason) -> None:
+            events.append(f"notifier.notify_stopped:{mode}:{reason}")
+
+    monkeypatch.setattr(main_module, "Notifier", FakeNotifier)
     monkeypatch.setattr(
         main_module, "run_catchup", lambda store, registry, notifier, at: SimpleNamespace(backfilled=0, lost=0)
     )
@@ -130,6 +138,7 @@ def test_main_starts_and_stops_components_in_order(monkeypatch: pytest.MonkeyPat
         "scheduler.shutdown",
         "runner.stop",
         "admin.stop",
+        "notifier.notify_stopped:dev:收到退出信号",
     ]
     assert captured["context"].static_dir.name == "dist"
     assert captured["context"].static_dir.parent.name == "frontEnd"
