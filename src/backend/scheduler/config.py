@@ -69,6 +69,10 @@ class Config:
     smtp: SmtpSettings | None
     admin: AdminSettings = AdminSettings()
 
+    @property
+    def market_db_path(self) -> Path:
+        return self.repo_root / "data" / "market.db"
+
 
 def now() -> datetime:
     """返回东八区当前时间，所有账本时间统一使用该时区。"""

@@ -77,6 +77,7 @@ def _patch(monkeypatch: pytest.MonkeyPatch, events: list[str], captured: dict, a
         return real_build_config(mode, AdminSettings(enabled=admin_enabled))
 
     monkeypatch.setattr(main_module, "Store", FakeStore)
+    monkeypatch.setattr(main_module, "check_databases", lambda config: [])
     monkeypatch.setattr(
         main_module, "Runner", lambda *args, **kwargs: FakeRunner(*args, events=events, **kwargs)
     )

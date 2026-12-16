@@ -35,6 +35,7 @@ from scheduler.config import (  # noqa: E402
     now_iso,
     to_iso,
 )
+from scheduler.db_check import check_databases  # noqa: E402
 from scheduler.lib.log import LOG_FILE_NAME, setup_logging  # noqa: E402
 from scheduler.registry import build_registry, find_spec  # noqa: E402
 from scheduler.runner import Runner  # noqa: E402
@@ -128,6 +129,34 @@ def main(argv: list[str] | None = None) -> int:
             logger.info("注册任务: %s", spec.describe())
         return 0
 
+    check_results = check_databases(config)
+    failed_checks = []
+    for result in check_results:
+        if result.ok:
+            logger.info(
+                "启动数据库检查: %s %s 状态=%s 耗时=%dms %s",
+                result.label,
+                result.path,
+                result.status,
+                result.duration_ms,
+                result.detail,
+            )
+        else:
+            failed_checks.append(result)
+            logger.error(
+                "启动数据库检查未通过: %s %s 耗时=%dms 错误=%s",
+                result.label,
+                result.path,
+                result.duration_ms,
+                result.detail,
+            )
+    if failed_checks:
+        logger.error(
+            "数据库检查发现 %d 个异常，中止启动；请先从备份恢复或修复数据库",
+            len(failed_checks),
+        )
+        return 1
+
     if args.run_once:
         try:
             spec = find_spec(registry, args.run_once)
@@ -183,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
             started_at=now(),
             log_path=config.log_dir / LOG_FILE_NAME,
             static_dir=config.repo_root / ADMIN_ROOT_PATH,
-            market_db_path=config.repo_root / "data" / "market.db",
+            market_db_path=config.market_db_path,
         )
         admin_server = AdminServer(create_app(context), config.admin, logger)
         try:
