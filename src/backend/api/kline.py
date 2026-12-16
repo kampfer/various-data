@@ -220,20 +220,44 @@ def create_kline_router(market_db_path: Path) -> APIRouter:
 
     # ── /api/kline/health ────────────────────────────────────
 
+    # 旧库尚无 meta 统计缓存时的实时统计结果（进程内缓存，避免重复全表扫描）
+    _bar_stats: dict[str, tuple[int, str | None]] = {}
+
     @router.get("/health")
     def health():
-        """数据新鲜度：供 data_version 依赖。"""
+        """数据新鲜度：供 data_version 依赖。
+
+        ``bar_count`` / ``latest_bar_date`` 优先取采集收尾写入的 meta 缓存，
+        避免对千万级 ``daily_bars`` 做 ``COUNT(*)`` / ``MAX(date)`` 全表扫描
+        拖慢健康检查。旧库缺少缓存时回退实时统计，并把结果缓存到进程内。
+        """
         meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         stocks = conn.execute("SELECT COUNT(*) FROM stock_master").fetchone()[0]
-        bars_count = conn.execute("SELECT COUNT(*) FROM daily_bars").fetchone()[0]
-        latest_row = conn.execute("SELECT MAX(date) FROM daily_bars").fetchone()
+
+        raw_count = meta.get("daily_bars_count")
+        raw_latest = meta.get("latest_bar_date")
+        if raw_count is None or raw_latest is None:
+            cached = _bar_stats.get("value")
+            if cached is None:
+                row = conn.execute(
+                    "SELECT COUNT(*), MAX(date) FROM daily_bars"
+                ).fetchone()
+                cached = (row[0], row[1])
+                _bar_stats["value"] = cached
+            if raw_count is None:
+                raw_count = str(cached[0])
+            if raw_latest is None:
+                raw_latest = cached[1] or ""
+
+        bars_count = int(raw_count)
+        latest_bar_date = raw_latest or None
 
         return {
             "ok": True,
             "data_version": meta.get("last_bars_refresh", ""),
             "corporate_actions_version": meta.get("last_corporate_actions_refresh", ""),
             "schema_version": meta.get("schema_version", ""),
-            "latest_bar_date": latest_row[0] if latest_row else None,
+            "latest_bar_date": latest_bar_date,
             "stock_count": stocks,
             "bar_count": bars_count,
             "warnings": meta.get("data_quality_warnings", ""),
