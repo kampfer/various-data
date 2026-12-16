@@ -83,8 +83,9 @@ def _patch(monkeypatch: pytest.MonkeyPatch, events: list[str], captured: dict, a
     )
 
     class FakeNotifier:
-        def __init__(self, smtp):
+        def __init__(self, smtp, mode="pro"):
             self.smtp = smtp
+            self.mode = mode
 
         def notify_stopped(self, mode, reason) -> None:
             events.append(f"notifier.notify_stopped:{mode}:{reason}")

@@ -76,13 +76,61 @@ class SqlQueryRequest(BaseModel):
     )
 
 
+_WEEKDAY_NAMES = {
+    "mon": "周一",
+    "tue": "周二",
+    "wed": "周三",
+    "thu": "周四",
+    "fri": "周五",
+    "sat": "周六",
+    "sun": "周日",
+    "0": "周一",
+    "1": "周二",
+    "2": "周三",
+    "3": "周四",
+    "4": "周五",
+    "5": "周六",
+    "6": "周日",
+}
+
+
+def _format_weekday(value: object) -> str:
+    """把 APScheduler 的 day_of_week 取值转成中文星期描述。"""
+
+    def one(token: str) -> str:
+        key = token.strip().lower()
+        if key not in _WEEKDAY_NAMES:
+            raise ValueError(f"不支持的星期取值: {token}")
+        return _WEEKDAY_NAMES[key]
+
+    items: list[str] = []
+    for raw in str(value).split(","):
+        token = raw.strip()
+        if not token:
+            continue
+        if "-" in token:
+            start, end = token.split("-", 1)
+            items.append(f"{one(start)}至{one(end)}")
+        else:
+            items.append(one(token))
+    if not items:
+        raise ValueError("day_of_week 为空")
+    return "、".join(items)
+
+
 def _describe_cron(cron: dict) -> str:
-    """把注册表里的 cron 参数转成可读描述，覆盖本项目现有三种周期。"""
+    """把注册表里的 cron 参数转成可读描述，覆盖本项目现有周期。"""
 
     try:
         minute = int(cron.get("minute", 0))
         hour = cron.get("hour")
         day = cron.get("day")
+        day_of_week = cron.get("day_of_week")
+        if day_of_week is not None:
+            weekday = _format_weekday(day_of_week)
+            if hour is not None:
+                return f"每{weekday} {int(hour):02d}:{minute:02d}"
+            return f"每{weekday} 第 {minute} 分"
         if day is not None and hour is not None:
             return f"每月 {int(day)} 日 {int(hour):02d}:{minute:02d}"
         if hour is not None:
@@ -330,19 +378,15 @@ def create_app(context: AdminContext) -> FastAPI:
         return {"ok": True, "removed": removed, "cutoff": cutoff}
 
     # 日线 K 线数据查询 API（只读 market.db）
+    # 即使 market.db 尚未生成也挂载路由，由处理器返回明确的 503 提示，
+    # 避免远程首次启动时接口表现为 404/不可用。
     market_db = context.market_db_path
     if not market_db.is_absolute():
         market_db = context.config.repo_root / market_db
-    if market_db.exists():
-        from api.kline import create_kline_router
-        kline_router = create_kline_router(market_db)
-        app.include_router(kline_router)
-        logger.info("日线数据 API 已挂载: %s", market_db)
-    else:
-        logger.warning(
-            "market.db 不存在，日线数据 API 未挂载: %s（请先运行数据采集）",
-            market_db,
-        )
+    from api.kline import create_kline_router
+
+    app.include_router(create_kline_router(market_db))
+    logger.info("日线数据 API 已挂载: %s", market_db)
 
     if (context.static_dir / "index.html").exists():
         app.mount(

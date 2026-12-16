@@ -29,21 +29,38 @@ def create_kline_router(market_db_path: Path) -> APIRouter:
     """创建日线数据查询路由。"""
     router = APIRouter(prefix="/api/kline", tags=["kline"])
 
-    if not market_db_path.exists():
-        logger.warning("market.db 不存在，日线 API 不可用: %s", market_db_path)
-        @router.get("/bars")
-        @router.get("/stocks")
-        @router.get("/stocks/{code:path}")
-        @router.get("/actions")
-        @router.get("/health")
+    def unavailable_router(message: str) -> APIRouter:
         def _unavailable():
-            raise HTTPException(status_code=503, detail="market.db 不存在，请先运行数据采集")
+            raise HTTPException(status_code=503, detail=message)
+
+        for path in ("/bars", "/stocks", "/stocks/{code:path}", "/actions", "/health"):
+            router.add_api_route(path, _unavailable, methods=["GET"])
         return router
 
-    conn = sqlite3.connect(str(market_db_path), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA query_only = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
+    if not market_db_path.exists():
+        logger.warning("market.db 不存在，日线 API 不可用: %s", market_db_path)
+        return unavailable_router("market.db 不存在，请先运行数据采集")
+
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(str(market_db_path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only = ON")
+        tables = {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        required_tables = {"stock_master", "daily_bars", "meta"}
+        missing_tables = sorted(required_tables - tables)
+        if missing_tables:
+            raise RuntimeError(f"缺少数据表: {', '.join(missing_tables)}")
+    except (sqlite3.Error, OSError, RuntimeError) as exc:
+        if conn is not None:
+            conn.close()
+        logger.warning("market.db 加载失败，日线 API 不可用: %s: %s", market_db_path, exc)
+        return unavailable_router(f"market.db 加载失败: {exc}")
 
     # ── /api/kline/bars ──────────────────────────────────────
 
@@ -231,26 +248,31 @@ def create_kline_router(market_db_path: Path) -> APIRouter:
         避免对千万级 ``daily_bars`` 做 ``COUNT(*)`` / ``MAX(date)`` 全表扫描
         拖慢健康检查。旧库缺少缓存时回退实时统计，并把结果缓存到进程内。
         """
-        meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
-        stocks = conn.execute("SELECT COUNT(*) FROM stock_master").fetchone()[0]
+        try:
+            meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
+            stocks = conn.execute("SELECT COUNT(*) FROM stock_master").fetchone()[0]
 
-        raw_count = meta.get("daily_bars_count")
-        raw_latest = meta.get("latest_bar_date")
-        if raw_count is None or raw_latest is None:
-            cached = _bar_stats.get("value")
-            if cached is None:
-                row = conn.execute(
-                    "SELECT COUNT(*), MAX(date) FROM daily_bars"
-                ).fetchone()
-                cached = (row[0], row[1])
-                _bar_stats["value"] = cached
-            if raw_count is None:
-                raw_count = str(cached[0])
-            if raw_latest is None:
-                raw_latest = cached[1] or ""
+            raw_count = meta.get("daily_bars_count")
+            raw_latest = meta.get("latest_bar_date")
+            if raw_count is None or raw_latest is None:
+                cached = _bar_stats.get("value")
+                if cached is None:
+                    row = conn.execute(
+                        "SELECT COUNT(*), MAX(date) FROM daily_bars"
+                    ).fetchone()
+                    cached = (row[0], row[1])
+                    _bar_stats["value"] = cached
+                if raw_count is None:
+                    raw_count = str(cached[0])
+                if raw_latest is None:
+                    raw_latest = cached[1] or ""
 
-        bars_count = int(raw_count)
-        latest_bar_date = raw_latest or None
+            bars_count = int(raw_count)
+            latest_bar_date = raw_latest or None
+        except (sqlite3.Error, OSError) as exc:
+            raise HTTPException(
+                status_code=503, detail=f"market.db 查询失败: {exc}"
+            ) from exc
 
         return {
             "ok": True,

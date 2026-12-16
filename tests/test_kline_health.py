@@ -94,3 +94,24 @@ def test_health_empty_bars_reports_none_latest(tmp_path: Path) -> None:
     assert payload["bar_count"] == 0
     assert payload["latest_bar_date"] is None
     assert payload["stock_count"] == 0
+
+
+def test_health_reports_error_when_market_db_invalid(tmp_path: Path) -> None:
+    """market.db 无法加载时接口返回明确错误，而不是 404/500。"""
+    db_path = tmp_path / "market.db"
+    db_path.write_text("not a sqlite database", encoding="utf-8")
+
+    response = _make_client(db_path).get("/api/kline/health")
+
+    assert response.status_code == 503
+    assert "market.db 加载失败" in response.json()["detail"]
+
+
+def test_health_reports_error_when_tables_missing(tmp_path: Path) -> None:
+    db_path = tmp_path / "market.db"
+    sqlite3.connect(db_path).close()
+
+    response = _make_client(db_path).get("/api/kline/health")
+
+    assert response.status_code == 503
+    assert "缺少数据表" in response.json()["detail"]

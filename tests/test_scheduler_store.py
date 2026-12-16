@@ -88,6 +88,31 @@ def test_overview_stats(tmp_path: Path) -> None:
     assert stats["failed_today"] == 1
 
 
+def test_retry_success_clears_previous_error(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    store.enqueue("sina_news", "2026-01-01T10:00:00+08:00", "schedule", 3, 1, NOW)
+
+    first = store.claim_next(LATER)
+    assert first is not None
+    store.mark_failure(
+        first["id"],
+        "DatabaseError: database disk image is malformed",
+        "2026-01-02T02:00:00+08:00",
+        "2026-01-02T01:00:00+08:00",
+    )
+
+    second = store.claim_next(LATER)
+    assert second is not None
+    store.mark_success(second["id"], "2026-01-02T02:00:01+08:00")
+
+    run = store.get_run(first["id"])
+    assert run is not None
+    assert run["status"] == "success"
+    assert run["attempt"] == 2
+    assert run["error"] is None
+    assert run["next_retry_at"] is None
+
+
 def test_enqueue_manual_dedupes_and_keeps_watermark(tmp_path: Path) -> None:
     store = make_store(tmp_path)
     store.advance_state("omo", "2026-01-01T12:00:00+08:00", NOW)

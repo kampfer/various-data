@@ -172,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     store = Store(config.ledger_path)
-    notifier = Notifier(config.smtp)
+    notifier = Notifier(config.smtp, config.mode)
     at = now()
 
     requeued, terminal = store.recover_interrupted(

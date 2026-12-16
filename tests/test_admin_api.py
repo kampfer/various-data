@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from admin.api import AdminContext, create_app
+from admin.api import AdminContext, _describe_cron, create_app
 from scheduler.config import build_config, now
 from scheduler.registry import build_registry
 from scheduler.store import Store
@@ -30,7 +30,11 @@ class Env:
     log_path: Path
 
 
-def make_env(tmp_path: Path, with_static: bool = False) -> Env:
+def make_env(
+    tmp_path: Path,
+    with_static: bool = False,
+    market_db_path: Path | None = None,
+) -> Env:
     config = build_config("dev")
     store = Store(tmp_path / "ledger.db")
     runner = FakeRunner()
@@ -47,6 +51,7 @@ def make_env(tmp_path: Path, with_static: bool = False) -> Env:
         started_at=now(),
         log_path=log_path,
         static_dir=static_dir,
+        **({"market_db_path": market_db_path} if market_db_path is not None else {}),
     )
     return Env(TestClient(create_app(context)), store, runner, log_path)
 
@@ -84,7 +89,7 @@ def test_jobs_include_registry_and_next_run(tmp_path: Path) -> None:
 
     items = env.client.get("/api/jobs").json()
 
-    assert len(items) == 3
+    assert len(items) == 5
     first = items[0]
     for key in (
         "id",
@@ -102,6 +107,31 @@ def test_jobs_include_registry_and_next_run(tmp_path: Path) -> None:
     assert first["next_run_at"] is not None
     assert first["last_run"] is None
     assert first["cron_text"]
+
+
+def test_kline_health_mounted_when_market_db_missing(tmp_path: Path) -> None:
+    env = make_env(tmp_path, market_db_path=tmp_path / "missing.db")
+
+    response = env.client.get("/api/kline/health")
+
+    assert response.status_code == 503
+    assert "market.db 不存在" in response.json()["detail"]
+
+
+def test_describe_cron_formats_weekday_and_existing_patterns() -> None:
+    assert _describe_cron({"day_of_week": "sun", "hour": 4, "minute": 0}) == "每周日 04:00"
+    assert _describe_cron({"day_of_week": "mon-fri", "hour": 9, "minute": 30}) == "每周一至周五 09:30"
+    assert _describe_cron({"hour": 12, "minute": 0}) == "每天 12:00"
+    assert _describe_cron({"day": 1, "hour": 0, "minute": 0}) == "每月 1 日 00:00"
+    assert _describe_cron({"minute": 0}) == "每小时第 0 分"
+
+
+def test_jobs_include_weekly_cron_text(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+
+    items = {item["id"]: item for item in env.client.get("/api/jobs").json()}
+
+    assert items["stock_master"]["cron_text"] == "每周日 04:00"
 
 
 def test_runs_pagination_filters_and_limits(tmp_path: Path) -> None:

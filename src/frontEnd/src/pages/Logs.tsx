@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Select, Space, Switch, Typography } from 'antd';
 
 import { fetchLogs } from '../api';
@@ -12,11 +12,19 @@ const LINE_OPTIONS = [200, 500, 1000, 2000].map((value) => ({
 export default function LogsPage() {
     const [lines, setLines] = useState(200);
     const [auto, setAuto] = useState(false);
+    const preRef = useRef<HTMLPreElement>(null);
     const { data, error, refresh } = usePolling(
         () => fetchLogs(lines),
         auto ? 5000 : null,
         [lines]
     );
+
+    useEffect(() => {
+        const el = preRef.current;
+        if (el) {
+            el.scrollTop = el.scrollHeight;
+        }
+    }, [data]);
 
     return (
         <>
@@ -59,6 +67,7 @@ export default function LogsPage() {
             )}
 
             <pre
+                ref={preRef}
                 style={{
                     margin: 0,
                     padding: 16,

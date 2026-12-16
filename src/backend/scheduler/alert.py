@@ -27,10 +27,13 @@ def _catchup_text(catchup: str) -> str:
 
 
 class Notifier:
-    def __init__(self, settings: SmtpSettings | None):
+    def __init__(self, settings: SmtpSettings | None, mode: str = "pro"):
         self.settings = settings
+        self.mode = mode
         self._warned = False
-        if settings is None:
+        if mode != "pro":
+            logger.info("运行模式 %s：邮件告警已禁用，仅记录日志", mode)
+        elif settings is None:
             self._warn_missing()
 
     def _warn_missing(self) -> None:
@@ -43,6 +46,9 @@ class Notifier:
         )
 
     def send(self, subject: str, body: str) -> DeliveryResult:
+        if self.mode != "pro":
+            logger.warning("运行模式 %s 不发送邮件告警: %s", self.mode, subject)
+            return DeliveryResult(False, f"{self.mode} 模式不发送邮件告警")
         if self.settings is None:
             self._warn_missing()
             return DeliveryResult(False, "SMTP 未配置")
@@ -91,6 +97,7 @@ class Notifier:
 
         body = "\n".join(
             [
+                f"运行模式: {self.mode}",
                 f"任务标识: {spec.id}",
                 f"任务名称: {spec.name}",
                 f"计划触发时间: {run['scheduled_at']}",
@@ -103,7 +110,7 @@ class Notifier:
                 error,
             ]
         )
-        subject = f"[various-data][失败] {spec.name} ({spec.id})"
+        subject = f"[various-data][{self.mode}][失败] {spec.name} ({spec.id})"
         return self.send(subject, body)
 
     def notify_lost(
@@ -111,6 +118,7 @@ class Notifier:
     ) -> DeliveryResult:
         body = "\n".join(
             [
+                f"运行模式: {self.mode}",
                 f"任务标识: {spec.id}",
                 f"任务名称: {spec.name}",
                 f"计划触发时间: {scheduled_at}",
@@ -119,7 +127,7 @@ class Notifier:
                 "说明: 停机期间错过的触发已无法补齐，对应时刻的数据已丢失。",
             ]
         )
-        subject = f"[various-data][丢失] {spec.name} ({spec.id})"
+        subject = f"[various-data][{self.mode}][丢失] {spec.name} ({spec.id})"
         return self.send(subject, body)
 
     def notify_stopped(self, mode: str, reason: str) -> DeliveryResult:
@@ -132,5 +140,5 @@ class Notifier:
                 "调度器进程已退出，停机期间错过的触发由下次启动时的补跑逻辑处理。",
             ]
         )
-        subject = f"[various-data][停止] 调度器已停止（{mode}）"
+        subject = f"[various-data][{mode}][停止] 调度器已停止（{mode}）"
         return self.send(subject, body)

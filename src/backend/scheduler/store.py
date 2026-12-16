@@ -193,7 +193,8 @@ class Store:
             conn.execute(
                 """
                 UPDATE job_run
-                SET status = 'success', finished_at = ?, next_retry_at = NULL
+                SET status = 'success', finished_at = ?, next_retry_at = NULL,
+                    error = NULL
                 WHERE id = ?
                 """,
                 (at, run_id),
