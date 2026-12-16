@@ -9,7 +9,7 @@ from typing import Callable
 from apscheduler.triggers.cron import CronTrigger
 
 from scheduler.config import Config, TZ
-from scheduler.tasks import db_backup, omo, sina_news
+from scheduler.tasks import daily_kline, db_backup, omo, sina_news
 
 CATCHUP_BACKFILL = "backfill"
 CATCHUP_NONE = "none"
@@ -46,7 +46,7 @@ class JobSpec:
 
 
 def build_registry(config: Config) -> list[JobSpec]:
-    """三个任务的注册项；catchup 全部显式声明。"""
+    """任务注册项；catchup 全部显式声明。"""
 
     retry = dict(
         max_attempts=config.retry_max_attempts,
@@ -68,6 +68,24 @@ def build_registry(config: Config) -> list[JobSpec]:
             catchup=CATCHUP_BACKFILL,
             func=partial(omo.run, config),
             **retry,
+        ),
+        JobSpec(
+            id="stock_master",
+            name="A 股证券清单刷新",
+            cron={"day_of_week": "sun", "hour": 4, "minute": 0},
+            catchup=CATCHUP_BACKFILL,
+            func=partial(daily_kline.refresh_master, config),
+            max_attempts=3,
+            retry_interval_seconds=1800,
+        ),
+        JobSpec(
+            id="daily_kline",
+            name="A 股日线增量更新",
+            cron={"hour": 18, "minute": 0},
+            catchup=CATCHUP_BACKFILL,
+            func=partial(daily_kline.update_bars, config),
+            max_attempts=3,
+            retry_interval_seconds=600,
         ),
         JobSpec(
             id="db_backup",

@@ -100,8 +100,8 @@ sync_deps() {
         echo "或通过 UV_BIN 指定 uv 路径" >&2
         exit 1
     fi
-    echo "==> 同步 Python 依赖（uv sync --frozen --no-dev）"
-    "$uv_bin" sync --frozen --no-dev --project "$PROJECT_DIR"
+    echo "==> 同步 Python 依赖（uv sync --frozen --no-dev，使用清华源）"
+    UV_INDEX_URL="https://pypi.tuna.tsinghua.edu.cn/simple" "$uv_bin" sync --frozen --no-dev --project "$PROJECT_DIR"
     # 服务以普通用户运行时，确保它能读取 root 创建的虚拟环境
     chmod -R a+rX "$PROJECT_DIR/.venv"
 }

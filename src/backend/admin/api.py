@@ -61,6 +61,7 @@ class AdminContext:
     started_at: datetime
     log_path: Path
     static_dir: Path
+    market_db_path: Path = field(default_factory=lambda: Path("data/history/market.db"))
     checkers: list[Checker] = field(default_factory=default_checkers)
 
 
@@ -327,6 +328,21 @@ def create_app(context: AdminContext) -> FastAPI:
         cutoff = to_iso(at - timedelta(days=payload.days))
         removed = store.cleanup(cutoff=cutoff, at=to_iso(at))
         return {"ok": True, "removed": removed, "cutoff": cutoff}
+
+    # 日线 K 线数据查询 API（只读 market.db）
+    market_db = context.market_db_path
+    if not market_db.is_absolute():
+        market_db = context.config.repo_root / market_db
+    if market_db.exists():
+        from api.kline import create_kline_router
+        kline_router = create_kline_router(market_db)
+        app.include_router(kline_router)
+        logger.info("日线数据 API 已挂载: %s", market_db)
+    else:
+        logger.warning(
+            "market.db 不存在，日线数据 API 未挂载: %s（请先运行数据采集）",
+            market_db,
+        )
 
     if (context.static_dir / "index.html").exists():
         app.mount(

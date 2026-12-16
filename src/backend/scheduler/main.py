@@ -183,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
             started_at=now(),
             log_path=config.log_dir / LOG_FILE_NAME,
             static_dir=config.repo_root / ADMIN_ROOT_PATH,
+            market_db_path=config.repo_root / "data" / "history" / "market.db",
         )
         admin_server = AdminServer(create_app(context), config.admin, logger)
         try:
