@@ -14,3 +14,4 @@ nohup.out
 **/.pytest_cache
 .screenshots
 .trae
+.tmp
