@@ -26,3 +26,11 @@ context: |
 #     archive:
 #       guidance:
 #         - Summarize the archive outcome before finishing
+# openspec/config.yaml
+
+rules:
+  design:
+    - 必须明确列出所有需要修改的文件路径、新增/修改的函数签名及核心数据结构定义
+    - 针对复杂的状态流转或边界条件，必须给出清晰的伪代码（Pseudo-code）
+  tasks:
+    - 每个 task 必须拆分到单个函数或单个测试文件的粒度，并注明具体的测试命令

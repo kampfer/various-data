@@ -1,6 +1,6 @@
 """市场数据库结构：建表、迁移、连接。
 
-库文件默认位于 ``data/history/market.db``，包含：
+库文件默认位于 ``data/market.db``，包含：
   - stock_master：标的在册信息
   - daily_bars：原始不复权日线（主键 code + date）
   - corporate_actions：每股口径公司行为（主键 code + ex_date）
@@ -79,13 +79,13 @@ CREATE TABLE IF NOT EXISTS meta (
 def resolve_db_path(db: str | Path | None = None) -> Path:
     """确定 market.db 路径。
 
-    优先级：显式 db > 项目根 data/history/market.db。
+    优先级：显式 db > 项目根 data/market.db。
     """
     if db is not None:
         return Path(db)
     # schema.py -> daily_kline -> tasks -> scheduler -> backend -> src -> repo_root
     repo_root = Path(__file__).resolve().parents[5]
-    return repo_root / "data" / "history" / "market.db"
+    return repo_root / "data" / "market.db"
 
 
 def _migrate_bars_to_daily_bars(conn: sqlite3.Connection) -> None:

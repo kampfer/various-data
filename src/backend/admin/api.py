@@ -61,7 +61,7 @@ class AdminContext:
     started_at: datetime
     log_path: Path
     static_dir: Path
-    market_db_path: Path = field(default_factory=lambda: Path("data/history/market.db"))
+    market_db_path: Path = field(default_factory=lambda: Path("data/market.db"))
     checkers: list[Checker] = field(default_factory=default_checkers)
 
 
