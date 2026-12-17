@@ -1,7 +1,7 @@
 """调度器入口。
 
-启动方式：
-    uv run --project src/backend python src/backend/scheduler/main.py --mode dev
+启动方式（从项目根目录）：
+    cd src/backend && uv run python -m scheduler --mode dev
 
 管理服务（含同步 API）随进程无条件启动；监听地址与端口由
 config.local.yaml 的 admin 段配置。
@@ -13,20 +13,14 @@ import argparse
 import signal
 import sys
 from datetime import timedelta
-from pathlib import Path
 
-# 直接执行本文件时，把 backend 加入 sys.path，使 scheduler / admin 包可导入。
-_SRC_DIR = Path(__file__).resolve().parents[1]
-if str(_SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(_SRC_DIR))
+from apscheduler.schedulers.blocking import BlockingScheduler
 
-from apscheduler.schedulers.blocking import BlockingScheduler  # noqa: E402
-
-from admin.api import AdminContext, create_app  # noqa: E402
-from admin.server import AdminServer, AdminServerError  # noqa: E402
-from scheduler.alert import Notifier  # noqa: E402
-from scheduler.catchup import previous_trigger, run_catchup  # noqa: E402
-from scheduler.config import (  # noqa: E402
+from admin.api import AdminContext, create_app
+from admin.server import AdminServer, AdminServerError
+from scheduler.alert import Notifier
+from scheduler.catchup import previous_trigger, run_catchup
+from scheduler.config import (
     ADMIN_ROOT_PATH,
     TZ,
     build_config,
@@ -35,12 +29,12 @@ from scheduler.config import (  # noqa: E402
     now_iso,
     to_iso,
 )
-from scheduler.db_check import check_databases  # noqa: E402
-from scheduler.db_init import ensure_databases  # noqa: E402
-from scheduler.lib.log import LOG_FILE_NAME, setup_logging  # noqa: E402
-from scheduler.registry import build_registry  # noqa: E402
-from scheduler.runner import Runner  # noqa: E402
-from scheduler.store import Store  # noqa: E402
+from scheduler.db_check import check_databases
+from scheduler.db_init import ensure_databases
+from scheduler.lib.log import LOG_FILE_NAME, setup_logging
+from scheduler.registry import build_registry
+from scheduler.runner import Runner
+from scheduler.store import Store
 
 RETENTION_DAYS = 90
 

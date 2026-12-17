@@ -12,4 +12,5 @@ fi
 
 ARGS=(--mode "${VD_MODE:-pro}")
 
-exec "$PYTHON_BIN" "$APP_DIR/src/backend/scheduler/main.py" "${ARGS[@]}"
+cd "$APP_DIR/src/backend"
+exec "$PYTHON_BIN" -m scheduler "${ARGS[@]}"
