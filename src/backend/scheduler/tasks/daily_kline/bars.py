@@ -62,10 +62,9 @@ def _run_update_bars(config: Config) -> None:
         master = load_stock_master(conn)
         codes = [row["code"] for row in master]
         vr = run_validation(conn, codes)
+        set_meta(conn, "last_validation_at", utc_now_iso())
     finally:
         conn.close()
-
-    set_meta(conn, "last_validation_at", utc_now_iso())
 
     # 3. 严重问题 → 抛异常触发 Runner 告警
     elapsed = time.monotonic() - started

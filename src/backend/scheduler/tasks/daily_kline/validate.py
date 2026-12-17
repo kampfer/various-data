@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import bisect
 import logging
 import sqlite3
 import time
@@ -46,12 +47,26 @@ def _check_coverage_gaps(
     conn: sqlite3.Connection,
     codes: Sequence[str],
     *,
-    max_gap_days: int = 7,
+    max_gap_trading_days: int = 5,
     sample_size: int = 100,
 ) -> list[ValidationFinding]:
-    """检查日线数据是否存在异常空洞。"""
+    """检查日线数据是否存在异常空洞（按全市场交易日计）。
+
+    交易日历直接从 daily_bars 推导：全市场有任意日线的日期即开市日，
+    周末与节假日（全市场休市）天然排除，无需维护节假日表。
+    空洞按「两根相邻 bar 之间缺失的开市日数」判定，长假不再误报。
+    全市场整体缺数据的日子会被推导为休市，由 _check_daily_coverage
+    的最近交易日覆盖率检查兜底。
+    """
     findings: list[ValidationFinding] = []
     cutoff = date.today() - timedelta(days=365 * 2)
+    market_days = [
+        row["date"]
+        for row in conn.execute(
+            "SELECT DISTINCT date FROM daily_bars WHERE date >= ? ORDER BY date ASC",
+            (cutoff.isoformat(),),
+        )
+    ]
     checked = 0
     gap_stocks = 0
 
@@ -74,12 +89,15 @@ def _check_coverage_gaps(
         dates = [date.fromisoformat(r["date"]) for r in rows]
 
         for i in range(1, len(dates)):
-            gap = (dates[i] - dates[i - 1]).days
-            if gap > max_gap_days:
+            # 两根 bar 之间的全市场开市日数（不含两端）
+            lo = bisect.bisect_right(market_days, dates[i - 1].isoformat())
+            hi = bisect.bisect_left(market_days, dates[i].isoformat())
+            gap = hi - lo
+            if gap > max_gap_trading_days:
                 findings.append(ValidationFinding(
                     level="warn",
                     category="coverage",
-                    detail=f"空洞: {code} {dates[i-1]} → {dates[i]} 间隔 {gap} 天",
+                    detail=f"空洞: {code} {dates[i-1]} → {dates[i]} 缺失 {gap} 个交易日",
                 ))
                 gap_stocks += 1
                 break
