@@ -2,8 +2,9 @@
 
 启动方式：
     uv run --project src/backend python src/backend/scheduler/main.py --mode dev
-    uv run --project src/backend python src/backend/scheduler/main.py --mode dev --run-once sina_news
-    uv run --project src/backend python src/backend/scheduler/main.py --mode dev --print-registry
+
+管理服务（含同步 API）随进程无条件启动；监听地址与端口由
+config.local.yaml 的 admin 段配置。
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ from scheduler.catchup import previous_trigger, run_catchup  # noqa: E402
 from scheduler.config import (  # noqa: E402
     ADMIN_ROOT_PATH,
     TZ,
-    AdminSettings,
     build_config,
     describe_config,
     now,
@@ -36,8 +36,9 @@ from scheduler.config import (  # noqa: E402
     to_iso,
 )
 from scheduler.db_check import check_databases  # noqa: E402
+from scheduler.db_init import ensure_databases  # noqa: E402
 from scheduler.lib.log import LOG_FILE_NAME, setup_logging  # noqa: E402
-from scheduler.registry import build_registry, find_spec  # noqa: E402
+from scheduler.registry import build_registry  # noqa: E402
 from scheduler.runner import Runner  # noqa: E402
 from scheduler.store import Store  # noqa: E402
 
@@ -53,32 +54,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=["dev", "pro"],
         default="dev",
         help="运行环境：dev 使用 various_data_dev.db（默认），pro 使用 various_data.db",
-    )
-    parser.add_argument(
-        "--run-once",
-        metavar="JOB_ID",
-        help="立即执行一次指定任务后退出（sina_news / omo / db_backup）",
-    )
-    parser.add_argument(
-        "--print-registry",
-        action="store_true",
-        help="打印任务注册表后退出",
-    )
-    parser.add_argument(
-        "--no-admin",
-        action="store_true",
-        help="不启动后台管理服务（默认在 127.0.0.1:8787 启动）",
-    )
-    parser.add_argument(
-        "--admin-host",
-        default="127.0.0.1",
-        help="后台管理服务监听地址（默认 127.0.0.1）",
-    )
-    parser.add_argument(
-        "--admin-port",
-        type=int,
-        default=8787,
-        help="后台管理服务监听端口（默认 8787）",
     )
     return parser.parse_args(argv)
 
@@ -111,24 +86,19 @@ def _handle_sigterm(signum: int, frame: object) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    admin_settings = AdminSettings(
-        enabled=not args.no_admin,
-        host=args.admin_host,
-        port=args.admin_port,
-    )
-    if not 1 <= admin_settings.port <= 65535:
-        raise SystemExit(f"管理服务端口不合法: {admin_settings.port}")
-    config = build_config(args.mode, admin_settings)
+    config = build_config(args.mode)
     logger = setup_logging(config.log_dir)
     logger.info("调度器配置: %s", describe_config(config))
 
     registry = build_registry(config)
 
-    if args.print_registry:
-        for spec in registry:
-            logger.info("注册任务: %s", spec.describe())
-        return 0
+    # 统一初始化：缺失库按标准 schema 建空库，先于损坏门禁与服务启动
+    for result in ensure_databases(config):
+        logger.info(
+            "数据库初始化: %s %s 新建=%s", result.label, result.path, result.created
+        )
 
+    logger.info("启动自检开始：quick_check 期间管理服务尚未监听，大库可能耗时数十秒")
     check_results = check_databases(config)
     failed_checks = []
     for result in check_results:
@@ -157,20 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    if args.run_once:
-        try:
-            spec = find_spec(registry, args.run_once)
-        except KeyError as exc:
-            logger.error("%s", exc.args[0])
-            return 2
-        try:
-            spec.func()
-        except Exception:
-            logger.exception("任务 %s 单次执行失败", spec.id)
-            return 1
-        logger.info("任务 %s 单次执行成功", spec.id)
-        return 0
-
+    logger.info("启动自检通过，继续启动服务")
     store = Store(config.ledger_path)
     notifier = Notifier(config.smtp, config.mode)
     at = now()
@@ -197,31 +154,31 @@ def main(argv: list[str] | None = None) -> int:
     runner = Runner(store, registry, notifier, logger)
     runner.start()
 
-    admin_server: AdminServer | None = None
-    if config.admin.enabled:
-        if not config.admin.is_loopback:
-            logger.warning(
-                "管理服务已对外暴露且无鉴权: %s（请确认网络访问范围）",
-                config.admin.describe(),
-            )
-        context = AdminContext(
-            config=config,
-            store=store,
-            registry=registry,
-            runner=runner,
-            started_at=now(),
-            log_path=config.log_dir / LOG_FILE_NAME,
-            static_dir=config.repo_root / ADMIN_ROOT_PATH,
-            market_db_path=config.market_db_path,
+    # 管理服务（含同步 API）无条件随进程启动；启动失败即退出，
+    # 不留下只运行调度器却不提供页面/同步通道的半可用状态。
+    if not config.admin.is_loopback:
+        logger.warning(
+            "管理服务已对外暴露且无鉴权: %s（请确认网络访问范围）",
+            config.admin.describe(),
         )
-        admin_server = AdminServer(create_app(context), config.admin, logger)
-        try:
-            admin_server.start()
-        except AdminServerError as exc:
-            logger.error("管理服务启动失败（%s）: %s", exc.kind, exc)
-            runner.stop()
-            return 1
-        logger.info("管理服务已启动: %s", config.admin.describe())
+    context = AdminContext(
+        config=config,
+        store=store,
+        registry=registry,
+        runner=runner,
+        started_at=now(),
+        log_path=config.log_dir / LOG_FILE_NAME,
+        static_dir=config.repo_root / ADMIN_ROOT_PATH,
+        market_db_path=config.market_db_path,
+    )
+    admin_server = AdminServer(create_app(context), config.admin, logger)
+    try:
+        admin_server.start()
+    except AdminServerError as exc:
+        logger.error("管理服务启动失败（%s）: %s", exc.kind, exc)
+        runner.stop()
+        return 1
+    logger.info("管理服务已启动: %s", config.admin.describe())
 
     scheduler = BlockingScheduler(
         job_defaults={
@@ -261,8 +218,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
         runner.stop()
-        if admin_server is not None:
-            admin_server.stop()
+        admin_server.stop()
         signal.signal(signal.SIGTERM, previous_sigterm)
         logger.info("调度器已停止")
         notifier.notify_stopped(config.mode, stop_reason)

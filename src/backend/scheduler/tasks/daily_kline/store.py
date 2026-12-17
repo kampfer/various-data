@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import sqlite3
 from collections.abc import Iterable, Sequence
@@ -13,6 +14,8 @@ from scheduler.lib.daily_kline_types import (
     CorporateActionKind,
     DailyBarRow,
 )
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # stock_master
@@ -88,8 +91,7 @@ def _repair_ohlc(code: str, rows: list[DailyBarRow]) -> list[DailyBarRow]:
         if lo == row.low and hi == row.high:
             repaired.append(row)
             continue
-        import logging
-        logging.getLogger(__name__).warning(
+        logger.warning(
             "%s %s OHLC 越界: low %.4f→%.4f, high %.4f→%.4f",
             code, row.date, row.low, lo, row.high, hi,
         )
@@ -105,18 +107,32 @@ def upsert_daily_bars(
 ) -> int:
     """写入/更新单只标的的日线（含 OHLC 修复），返回写入行数。"""
     rows = _repair_ohlc(code, list(rows))
-    # 基本校验
+    # 基本校验：单行 OHLC 非法（None/非有限/<=0）或 Low>High 时跳过该行并告警，
+    # 不阻断整只标的写入；重复日期视为程序错误仍抛异常。
     seen: set[date] = set()
+    valid_rows: list[DailyBarRow] = []
     for row in rows:
         if row.date in seen:
             raise ValueError(f"{code} 存在重复 bar 日期: {row.date}")
         seen.add(row.date)
+        bad_field = None
+        bad_value = None
         for name, value in (("open", row.open), ("high", row.high),
                             ("low", row.low), ("close", row.close)):
             if value is None or not math.isfinite(value) or value <= 0:
-                raise ValueError(f"{code} {row.date} 的 {name} 非法: {value}")
+                bad_field = name
+                bad_value = value
+                break
+        if bad_field is not None:
+            logger.warning(
+                "%s %s 的 %s 非法（%r），跳过该行不写入",
+                code, row.date, bad_field, bad_value,
+            )
+            continue
         if row.low > row.high:
-            raise ValueError(f"{code} {row.date} 的 Low > High")
+            logger.warning("%s %s 的 Low > High，跳过该行不写入", code, row.date)
+            continue
+        valid_rows.append(row)
 
     payload = [
         (
@@ -124,7 +140,7 @@ def upsert_daily_bars(
             row.open, row.high, row.low, row.close,
             row.volume, row.amount, source,
         )
-        for row in rows
+        for row in valid_rows
     ]
     conn.executemany(
         """

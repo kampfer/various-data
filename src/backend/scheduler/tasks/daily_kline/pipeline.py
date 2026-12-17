@@ -166,8 +166,8 @@ def run_pipeline(
         set_meta(conn, "last_bars_refresh", fetched_at)
         set_meta(conn, "last_corporate_actions_refresh", fetched_at)
         set_meta(conn, "data_quality_warnings", " | ".join(DATA_QUALITY_WARNINGS))
-        # 采集收尾一次性统计并缓存，供 /api/kline/health 直接读取，
-        # 避免健康检查每次对千万级 daily_bars 做 COUNT(*) / MAX(date) 全表扫描。
+        # 采集收尾一次性统计并缓存，供 /api/sync/market/manifest 直接读取，
+        # 避免握手清单每次对千万级 daily_bars 做 COUNT(*) / MAX(date) 全表扫描。
         bar_stats = conn.execute(
             "SELECT COUNT(*), MAX(date) FROM daily_bars"
         ).fetchone()

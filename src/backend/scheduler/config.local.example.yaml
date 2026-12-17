@@ -18,3 +18,10 @@ smtp:
   recipients:
     - ops@example.com
   timeout_seconds: 10
+
+# 管理服务（含同步 API）随进程无条件启动，监听配置缺省 127.0.0.1:8787。
+# 远程部署时 install.sh 会自动写入 admin 段（host: 0.0.0.0）；
+# 页面与同步接口均无鉴权，对外暴露时请用防火墙限制来源 IP。
+# admin:
+#   host: 127.0.0.1
+#   port: 8787

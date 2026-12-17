@@ -51,9 +51,6 @@ class AdminServer:
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        if not self.settings.enabled:
-            return
-
         _ensure_port_available(self.settings.host, self.settings.port)
 
         config = uvicorn.Config(

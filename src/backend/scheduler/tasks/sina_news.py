@@ -22,7 +22,7 @@ from scheduler.lib.tasklock import TaskLockBusy, exclusive_lock
 
 FEED_URL = "https://zhibo.sina.com.cn/api/zhibo/feed"
 TIMEOUT = (30, 30)  # (连接, 读取) 秒
-# 与业务库同目录的锁文件，防止定时任务与手动 --run-once 并发操作补跑游标。
+# 与业务库同目录的锁文件，防止多进程并发操作补跑游标。
 LOCK_FILE_NAME = "sina_news.lock"
 # 单次任务最多补跑的页数（不含最新页），避免积压时连续请求被限流。
 MAX_BACKFILL_PAGES = 10

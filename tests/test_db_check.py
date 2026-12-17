@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import scheduler.main as main_module
-from scheduler.config import AdminSettings, build_config
+from scheduler.config import build_config
 from scheduler.db_check import DatabaseCheckResult, check_database, check_databases
 
 
@@ -69,7 +69,7 @@ def test_check_databases_covers_business_and_ledger(
 
     monkeypatch.setattr(config_module, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(config_module, "LOCAL_CONFIG_PATH", tmp_path / "missing.yaml")
-    config = build_config("dev", AdminSettings(enabled=False))
+    config = build_config("dev")
     config.db_path.parent.mkdir(parents=True, exist_ok=True)
     _make_valid_db(config.db_path)
     _make_valid_db(config.ledger_path)
@@ -83,10 +83,10 @@ def test_check_databases_covers_business_and_ledger(
 def test_main_aborts_when_database_check_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from scheduler.config import AdminSettings, build_config as real_build_config
+    from scheduler.config import build_config as real_build_config
 
-    def fake_build_config(mode, admin=None):
-        return real_build_config(mode, AdminSettings(enabled=False))
+    def fake_build_config(mode):
+        return real_build_config(mode)
 
     started: list[str] = []
 
@@ -96,6 +96,7 @@ def test_main_aborts_when_database_check_fails(
 
     monkeypatch.setattr(main_module, "build_config", fake_build_config)
     monkeypatch.setattr(main_module, "setup_logging", lambda log_dir: logging.getLogger("test-db-check"))
+    monkeypatch.setattr(main_module, "ensure_databases", lambda config: [])
     monkeypatch.setattr(
         main_module,
         "check_databases",
@@ -116,3 +117,17 @@ def test_main_aborts_when_database_check_fails(
 
     assert exit_code == 1
     assert started == []
+
+
+def test_check_database_logs_start_before_result(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "ok.db"
+    _make_valid_db(path)
+
+    with caplog.at_level(logging.INFO, logger="scheduler"):
+        result = check_database(path, "业务库")
+
+    assert result.ok is True
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("业务库" in m and "开始 quick_check" in m for m in messages)

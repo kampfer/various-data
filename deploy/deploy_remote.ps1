@@ -217,7 +217,7 @@ switch ($SudoMode) {
 }
 
 Write-Host "==> 健康检查"
-Invoke-RemoteCapture "curl -fsS --max-time 5 http://127.0.0.1:8787/api/health || echo '健康检查未通过：可能已关闭管理服务或改过端口'"
+Invoke-RemoteCapture "curl -fsS --max-time 5 http://127.0.0.1:8787/api/health || echo '健康检查未通过：可能仍在启动自检（大库 quick_check 需时），稍后重试 /api/health'"
 
 $RemoteIp = (Invoke-RemoteCapture "hostname -I") -split "\s+" | Where-Object { $_ } | Select-Object -First 1
 Write-Host ""

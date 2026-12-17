@@ -14,25 +14,9 @@ uv run --project src/backend python src/backend/scheduler/main.py --mode dev
 uv run --project src/backend python src/backend/scheduler/main.py --mode pro
 ```
 
-可选参数：
-
-```bash
-# 打印任务注册表后退出
-uv run --project src/backend python src/backend/scheduler/main.py --mode dev --print-registry
-
-# 立即执行一次指定任务后退出（sina_news / omo / db_backup），失败时退出码非 0
-uv run --project src/backend python src/backend/scheduler/main.py --mode dev --run-once sina_news
-```
-
-后台管理默认随进程启动，可用以下参数调整：
-
-```bash
-# 关闭管理服务
-uv run --project src/backend python src/backend/scheduler/main.py --mode dev --no-admin
-
-# 改监听地址与端口（默认 127.0.0.1:8787）
-uv run --project src/backend python src/backend/scheduler/main.py --mode dev --admin-host 0.0.0.0 --admin-port 9000
-```
+启动入口只有 `--mode` 一个参数。管理服务（含同步 API）随进程无条件启动，
+监听地址与端口在 `config.local.yaml` 的 `admin` 段配置（默认 `127.0.0.1:8787`）；
+手动执行任务使用管理页「立即执行」，任务注册表见管理页任务区。
 
 `main.py` 会自行把 `src/backend/` 加入 `sys.path`，不依赖当前工作目录或 `PYTHONPATH`。
 
@@ -52,6 +36,8 @@ uv run --project src/backend python src/backend/scheduler/main.py --mode dev --a
    | `retry.max_attempts` | 失败后的最大尝试次数（含首次） | 3 |
    | `retry.interval_seconds` | 两次尝试的间隔秒数 | 300 |
    | `smtp.*` | 告警邮箱（host/port/use_ssl/username/password/recipients） | 无，降级为不发信 |
+   | `admin.host` | 管理服务（含同步 API）监听地址 | `127.0.0.1` |
+   | `admin.port` | 管理服务监听端口 | `8787` |
 
    缺少 SMTP 配置时启动会打印一次警告，任务照常执行，只是不发邮件。
 
@@ -72,6 +58,8 @@ src/backend/
     store.py              运行账本 job_run / job_state
     runner.py             单线程消费者：串行执行与重试
     catchup.py            启动补账与错过触发枚举
+    db_init.py            启动统一数据库初始化（缺失建空库）
+    db_check.py           启动完整性检查（损坏拒启）
     alert.py              邮件告警分级
     lib/db.py             业务库建表与写入语句
     lib/log.py            stdout + log/scheduler.log
@@ -108,7 +96,7 @@ src/frontEnd/dist/        前端构建产物（git 忽略）
 
 ## 后台管理
 
-管理服务与调度器同进程，默认监听 `127.0.0.1:8787`，账本读写仅限调度账本；数据检查以只读方式访问业务库，不写入任何数据。
+管理服务与调度器同进程、无条件启动，默认监听 `127.0.0.1:8787`，账本读写仅限调度账本；数据检查以只读方式访问业务库，不写入任何数据。
 
 ### 构建与开发
 
@@ -139,7 +127,7 @@ npm run dev        # 开发模式：3001 端口，/api 代理到 127.0.0.1:8787
 ### 访问范围
 
 服务不提供登录鉴权，默认只绑定回环地址。需要远程访问时通过 SSH 隧道或反向代理，
-若把 `--admin-host` 改为非回环地址，启动日志会输出明确的暴露警告。
+若把 `config.local.yaml` 的 `admin.host` 改为非回环地址，启动日志会输出明确的暴露警告。
 
 ## 接入新任务
 
@@ -151,11 +139,10 @@ npm run dev        # 开发模式：3001 端口，/api 代理到 127.0.0.1:8787
      `none`（只展示最新值、过期不可获取，错过即记 `lost` 并立即告警）；
    - `max_attempts` / `retry_interval_seconds`：失败重试参数；
    - `func`：通常是 `partial(tasks.xxx.run, config)`。
-3. 验证：
+3. 验证：启动 dev 模式后，在管理页任务区确认注册信息，用「立即执行」跑一次并查看运行记录：
 
    ```bash
-   uv run --project src/backend python src/backend/scheduler/main.py --mode dev --print-registry
-   uv run --project src/backend python src/backend/scheduler/main.py --mode dev --run-once <job_id>
+   uv run --project src/backend python src/backend/scheduler/main.py --mode dev
    ```
 
 ## 部署

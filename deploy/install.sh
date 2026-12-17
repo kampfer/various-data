@@ -118,6 +118,14 @@ prepare_runtime() {
         echo "    已生成 src/backend/scheduler/config.local.yaml；SMTP 未配置时不会发送邮件，"
         echo "    需要邮件告警请补充后执行 restart"
     fi
+
+    # 管理服务（含同步 API）无条件启动；远程部署需放开监听地址。
+    # 存量配置缺 admin 段时补齐，避免回落回环默认导致局域网同步断供。
+    local config_file="$PROJECT_DIR/scheduler/config.local.yaml"
+    if ! grep -q '^admin:' "$config_file"; then
+        printf '\nadmin:\n  host: 0.0.0.0\n  port: 8787\n' >>"$config_file"
+        echo "    已补齐 admin 段（host: 0.0.0.0, port: 8787）"
+    fi
 }
 
 write_env_file() {
@@ -128,9 +136,6 @@ write_env_file() {
     cat >"$ENV_PATH" <<'EOF'
 # various-data scheduler 运行参数
 VD_MODE=pro
-VD_ADMIN_ENABLED=1
-VD_ADMIN_HOST=0.0.0.0
-VD_ADMIN_PORT=8787
 EOF
     chmod 644 "$ENV_PATH"
 }
@@ -275,7 +280,7 @@ process_start() {
 
     sleep 2
     if pid="$(process_pid)"; then
-        echo "已启动: PID $pid"
+        echo "进程已拉起: PID $pid（服务就绪需待启动自检完成）"
         echo "应用日志: $LOG_FILE"
         echo "标准输出: $STDOUT_FILE"
         return 0
@@ -343,7 +348,7 @@ show_summary() {
     echo "  安装目录: $APP_DIR"
     echo "  环境变量: $ENV_PATH"
     echo "  管理页面: http://${host:-<服务器IP>}:8787"
-    if grep -q '^VD_ADMIN_HOST=0\.0\.0\.0' "$ENV_PATH" 2>/dev/null; then
+    if grep -q 'host: 0\.0\.0\.0' "$PROJECT_DIR/scheduler/config.local.yaml" 2>/dev/null; then
         echo "  注意: 页面未提供登录鉴权，请用防火墙限制来源 IP"
     fi
     echo

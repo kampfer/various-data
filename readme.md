@@ -14,7 +14,7 @@
 
 - 每次计划触发先入账，再由单线程消费者串行执行，避免并发写库。
 - 失败按 `max_attempts` / `interval_seconds` 重试，重试记录仍挂在同一条运行记录上。
-- 启动时先对业务库与调度账本执行 SQLite 完整性检查，发现损坏立即记录错误并中止启动，避免拖到定时任务执行时才报错。
+- 启动时统一初始化三库（业务库、调度账本、market.db）：缺失即按标准 schema 建空库；随后对业务库与调度账本执行 SQLite 完整性检查，发现损坏立即记录错误并中止启动，避免拖到定时任务执行时才报错。
 - 启动时按水位补账：可回溯任务合并补跑，不可回溯任务记 `lost` 并立即告警。
 - 进程收到 SIGINT 时先停调度器，再停消费者与管理服务，不遗留半执行状态。
 - 管理页提供按需数据检查：以只读方式扫描业务库，检查结构约束、字段语义与完整性，逐项列出并标记通过/异常，结果一次性返回、不落库。
@@ -29,6 +29,8 @@ src/
     admin/                     管理 API（FastAPI + 线程内 uvicorn）
       checks/                  数据检查器（只读业务库，结果不落库）
       sql_console.py           只读 SQL 查询（白名单 + 5 秒超时 + 行数上限）
+    api/                       数据 API（sync 同步路由）
+    sync/                      可同步库注册表与每库同步计划（market / sinaFinancialNews）
     scheduler/                 调度器
       main.py                  入口
       config.py                路径、时区、重试、SMTP
@@ -82,24 +84,14 @@ uv run --project src/backend python src/backend/scheduler/main.py --mode dev
 # 生产模式（读写 data/various_data.db 与 data/scheduler.db）
 uv run --project src/backend python src/backend/scheduler/main.py --mode pro
 
-# 关闭管理服务
-uv run --project src/backend python src/backend/scheduler/main.py --mode dev --no-admin
-
-# 调整管理页面监听地址与端口（默认 127.0.0.1:8787）
-uv run --project src/backend python src/backend/scheduler/main.py --mode dev --admin-host 0.0.0.0 --admin-port 9000
-
-# 查看任务注册表
-uv run --project src/backend python src/backend/scheduler/main.py --mode dev --print-registry
-
-# 立即执行一次指定任务后退出
-uv run --project src/backend python src/backend/scheduler/main.py --mode dev --run-once sina_news
-
 # 后端测试
 cd src/backend && uv run pytest
 
 # 前端热更新开发（3001 端口，/api 代理到 8787）
 cd src/frontEnd && npm run dev
 ```
+
+启动入口只有 `--mode` 一个参数；管理服务（含同步 API）随进程无条件启动，监听地址与端口在 `config.local.yaml` 的 `admin` 段配置。手动执行任务请使用管理页「立即执行」。
 
 `main.py` 会自行把 `src/backend` 加入 `sys.path`，不依赖当前工作目录或 `PYTHONPATH`。
 
@@ -116,6 +108,8 @@ cp src/backend/scheduler/config.local.example.yaml src/backend/scheduler/config.
 | `retry.max_attempts` | 最大尝试次数（含首次） | 3 |
 | `retry.interval_seconds` | 重试间隔秒数 | 300 |
 | `smtp.*` | 告警邮箱；缺省时降级为只记日志 | 不发信 |
+| `admin.host` | 管理服务（含同步 API）监听地址 | `127.0.0.1` |
+| `admin.port` | 管理服务监听端口 | `8787` |
 
 路径约定：
 
@@ -145,6 +139,46 @@ uv run --project src/backend python scripts/repair_sina_duplicates.py --db data/
 写操作仍是四个：立即执行、重试失败、取消待执行、按天数清理历史；数据检查与 SQL 查询均为只读操作，不写入任何库。
 
 页面不提供登录鉴权，默认只绑定回环地址；需要远程访问时应通过 SSH 隧道或防火墙限制来源。
+
+## 数据同步 API
+
+消费端（leek-kitchen）采用「本地 SQLite 副本 + 启动握手 + 自动增量同步」模型，服务端提供与具体库无关的通用同步通道 `/api/sync/`。可同步库由注册表声明：
+
+| 逻辑名 | 数据库文件 | 表策略 |
+| --- | --- | --- |
+| `market` | `data/market.db` | `daily_bars`=window（5 天重叠 + 新股全史补全）；`stock_master` / `corporate_actions`=full |
+| `sinaFinancialNews` | `data/various_data.db`（dev 为 `various_data_dev.db`） | `sf_news` / `sf_news_tag`=append；`sf_tag` / `app_state` / `omo_*`=full |
+
+`scheduler.db` 为调度器私有账本，不注册、不可同步。
+
+四个端点：
+
+| 端点 | 说明 |
+| --- | --- |
+| `GET /api/sync/dbs` | 可同步库清单（逻辑名 + schema_version） |
+| `GET /api/sync/{db}/manifest` | 握手清单：schema_version、不透明 version、warnings 与各表 count/watermark/pk/columns |
+| `GET /api/sync/{db}/snapshot` | 整库一致性 SQLite 快照流式下载（backup API，不阻塞采集写入） |
+| `GET /api/sync/{db}/delta?表名=水位&...` | 单读事务一致性增量切片，按表策略返回行集与切片 version |
+
+表策略语义：`full` 忽略水位返回全表（客户端整表替换）；`append` 返回水位之后的新行（客户端按 PK upsert）；`window` 返回日期不早于「水位 − 服务端重叠天数」的行，并补全水位之后新上市标的的全部历史。重叠天数由服务端声明，客户端无需感知。
+
+manifest 的 `columns` 由 `PRAGMA table_info` 现算；客户端发现本地副本结构与握手不一致时应回退 snapshot 重新同步。version 在库内任何数据变更后改变，无变更时保持稳定。库文件缺失返回 503，未注册逻辑名返回 404，未知表名/非法水位返回 422。
+
+```bash
+# 发现可同步库
+curl http://127.0.0.1:8787/api/sync/dbs
+
+# 握手清单
+curl http://127.0.0.1:8787/api/sync/market/manifest
+
+# 增量切片（daily_bars 本地水位为 2026-12-15）
+curl "http://127.0.0.1:8787/api/sync/market/delta?daily_bars=2026-12-15"
+
+# 全量快照
+curl -o market.db http://127.0.0.1:8787/api/sync/market/snapshot
+```
+
+同步端点与管理页面一样不提供登录鉴权，远程访问请通过 SSH 隧道或防火墙限制来源。
 
 ## 运行账本
 
@@ -230,11 +264,8 @@ cd /srv/various-data-scheduler && sudo bash deploy/install.sh upgrade
 | 变量 | 说明 | 默认 |
 | --- | --- | --- |
 | `VD_MODE` | 运行模式 | `pro` |
-| `VD_ADMIN_ENABLED` | 是否启动管理服务，`0` 关闭 | `1` |
-| `VD_ADMIN_HOST` | 管理服务监听地址 | `0.0.0.0` |
-| `VD_ADMIN_PORT` | 管理服务端口 | `8787` |
 
-安装脚本默认把页面绑定到 `0.0.0.0` 且没有鉴权，请用防火墙限制来源 IP。
+管理服务（含同步 API）无条件随进程启动，监听地址与端口由 `config.local.yaml` 的 `admin` 段配置；安装脚本会在生成/升级时补齐该段（`host: 0.0.0.0`、`port: 8787`）。页面与同步接口均无鉴权，请用防火墙限制来源 IP。
 
 ### 无 systemd 环境
 

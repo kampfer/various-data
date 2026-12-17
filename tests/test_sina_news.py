@@ -222,7 +222,7 @@ def test_run_skips_when_another_instance_holds_lock(tmp_path: Path, monkeypatch)
     path = tmp_path / "biz.db"
     requested = patch_fetch(monkeypatch, latest_ids=[60, 55, 1], pages={})
 
-    # 模拟另一个进程（定时任务或手动 run-once）正在执行
+    # 模拟另一个进程（定时任务或管理页手动触发）正在执行
     with exclusive_lock(path.parent / sina_news.LOCK_FILE_NAME):
         sina_news.run(SimpleNamespace(db_path=path))
 

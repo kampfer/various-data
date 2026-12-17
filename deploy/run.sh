@@ -12,10 +12,4 @@ fi
 
 ARGS=(--mode "${VD_MODE:-pro}")
 
-if [[ "${VD_ADMIN_ENABLED:-1}" == "0" ]]; then
-    ARGS+=(--no-admin)
-else
-    ARGS+=(--admin-host "${VD_ADMIN_HOST:-0.0.0.0}" --admin-port "${VD_ADMIN_PORT:-8787}")
-fi
-
 exec "$PYTHON_BIN" "$APP_DIR/src/backend/scheduler/main.py" "${ARGS[@]}"

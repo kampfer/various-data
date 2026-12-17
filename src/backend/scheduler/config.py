@@ -26,9 +26,8 @@ LOCAL_CONFIG_PATH = REPO_ROOT / "src" / "backend" / "scheduler" / "config.local.
 
 @dataclass(frozen=True)
 class AdminSettings:
-    """进程内管理服务配置；默认启用并仅绑定回环地址。"""
+    """进程内管理服务配置；随进程无条件启动，默认仅绑定回环地址。"""
 
-    enabled: bool = True
     host: str = DEFAULT_ADMIN_HOST
     port: int = DEFAULT_ADMIN_PORT
 
@@ -37,8 +36,6 @@ class AdminSettings:
         return self.host in ("127.0.0.1", "localhost", "::1")
 
     def describe(self) -> str:
-        if not self.enabled:
-            return "已关闭"
         return f"http://{self.host}:{self.port}"
 
 
@@ -133,7 +130,22 @@ def _build_smtp(raw: object) -> SmtpSettings | None:
     )
 
 
-def build_config(mode: str, admin: AdminSettings | None = None) -> Config:
+def _build_admin(raw: object) -> AdminSettings:
+    """解析本地配置 admin 段；缺省或非映射时回落默认回环地址。"""
+
+    if not isinstance(raw, dict):
+        return AdminSettings()
+    host = str(raw.get("host") or DEFAULT_ADMIN_HOST).strip() or DEFAULT_ADMIN_HOST
+    try:
+        port = int(raw.get("port", DEFAULT_ADMIN_PORT))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"本地配置 admin.port 格式错误: {exc}") from exc
+    if not 1 <= port <= 65535:
+        raise ValueError(f"本地配置 admin.port 越界: {port}")
+    return AdminSettings(host=host, port=port)
+
+
+def build_config(mode: str) -> Config:
     """按运行模式解析路径，规则与现有代码一致。"""
 
     if mode not in ("dev", "pro"):
@@ -171,7 +183,7 @@ def build_config(mode: str, admin: AdminSettings | None = None) -> Config:
         retry_max_attempts=max_attempts,
         retry_interval_seconds=interval_seconds,
         smtp=_build_smtp(local.get("smtp")),
-        admin=admin or AdminSettings(),
+        admin=_build_admin(local.get("admin")),
     )
 
 

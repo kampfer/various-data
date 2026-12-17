@@ -109,13 +109,23 @@ def test_jobs_include_registry_and_next_run(tmp_path: Path) -> None:
     assert first["cron_text"]
 
 
-def test_kline_health_mounted_when_market_db_missing(tmp_path: Path) -> None:
+def test_sync_manifest_mounted_when_market_db_missing(tmp_path: Path) -> None:
     env = make_env(tmp_path, market_db_path=tmp_path / "missing.db")
 
-    response = env.client.get("/api/kline/health")
+    response = env.client.get("/api/sync/market/manifest")
 
     assert response.status_code == 503
-    assert "market.db 不存在" in response.json()["detail"]
+    assert "market" in response.json()["detail"]
+
+
+def test_sync_dbs_mounted_with_market_and_sina_financial_news(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+
+    payload = env.client.get("/api/sync/dbs").json()
+
+    names = {item["name"] for item in payload["dbs"]}
+    assert names == {"market", "sinaFinancialNews"}
+    assert env.client.get("/api/sync/scheduler/manifest").status_code == 404
 
 
 def test_describe_cron_formats_weekday_and_existing_patterns() -> None:

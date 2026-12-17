@@ -52,12 +52,3 @@ def test_port_in_use_raises_port_error() -> None:
             server.start()
 
     assert excinfo.value.kind == "port"
-
-
-def test_disabled_server_does_not_start() -> None:
-    server = AdminServer(
-        FastAPI(), AdminSettings(enabled=False, port=_free_port()), LOGGER
-    )
-    server.start()
-    server.stop()
-    assert server._thread is None

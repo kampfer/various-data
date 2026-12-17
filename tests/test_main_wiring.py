@@ -70,14 +70,24 @@ class FakeStore:
         return 0
 
 
-def _patch(monkeypatch: pytest.MonkeyPatch, events: list[str], captured: dict, admin_enabled: bool):
-    def fake_build_config(mode, admin=None):
-        from scheduler.config import AdminSettings, build_config as real_build_config
+def _patch(monkeypatch: pytest.MonkeyPatch, events: list[str], captured: dict):
+    def fake_build_config(mode):
+        from scheduler.config import build_config as real_build_config
 
-        return real_build_config(mode, AdminSettings(enabled=admin_enabled))
+        return real_build_config(mode)
 
     monkeypatch.setattr(main_module, "Store", FakeStore)
-    monkeypatch.setattr(main_module, "check_databases", lambda config: [])
+
+    def fake_ensure_databases(config):
+        events.append("db_init.ensure")
+        return []
+
+    def fake_check_databases(config):
+        events.append("db_check.check")
+        return []
+
+    monkeypatch.setattr(main_module, "ensure_databases", fake_ensure_databases)
+    monkeypatch.setattr(main_module, "check_databases", fake_check_databases)
     monkeypatch.setattr(
         main_module, "Runner", lambda *args, **kwargs: FakeRunner(*args, events=events, **kwargs)
     )
@@ -125,15 +135,20 @@ def _patch(monkeypatch: pytest.MonkeyPatch, events: list[str], captured: dict, a
     )
 
 
-def test_main_starts_and_stops_components_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_main_starts_and_stops_components_in_order(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     events: list[str] = []
     captured: dict = {}
-    _patch(monkeypatch, events, captured, admin_enabled=True)
+    _patch(monkeypatch, events, captured)
 
-    exit_code = main_module.main(["--mode", "dev"])
+    with caplog.at_level(logging.INFO):
+        exit_code = main_module.main(["--mode", "dev"])
 
     assert exit_code == 0
     assert events == [
+        "db_init.ensure",
+        "db_check.check",
         "runner.start",
         "admin.start",
         "scheduler.start",
@@ -145,15 +160,23 @@ def test_main_starts_and_stops_components_in_order(monkeypatch: pytest.MonkeyPat
     assert captured["context"].static_dir.name == "dist"
     assert captured["context"].static_dir.parent.name == "frontEnd"
     assert captured["settings"].port == 8787
+    # 同步注册表经由该路径挂载 market 库（见 admin.api 的 create_sync_router）
+    assert (
+        captured["context"].market_db_path
+        == captured["context"].config.market_db_path
+    )
+    # 就绪类日志必须出现在自检开始之后
+    messages = [record.getMessage() for record in caplog.records]
+    check_idx = next(i for i, m in enumerate(messages) if "启动自检开始" in m)
+    admin_idx = next(i for i, m in enumerate(messages) if "管理服务已启动" in m)
+    scheduler_idx = next(i for i, m in enumerate(messages) if "调度器启动" in m)
+    assert check_idx < admin_idx
+    assert check_idx < scheduler_idx
 
 
-def test_main_no_admin_skips_admin_server(monkeypatch: pytest.MonkeyPatch) -> None:
-    events: list[str] = []
-    captured: dict = {}
-    _patch(monkeypatch, events, captured, admin_enabled=False)
-
-    exit_code = main_module.main(["--mode", "dev", "--no-admin"])
-
-    assert exit_code == 0
-    assert "admin.start" not in events
-    assert "context" not in captured
+def test_main_rejects_removed_admin_flags() -> None:
+    """管理服务无条件启动：旧关闭/监听参数不再被接受。"""
+    for flag in (("--no-admin",), ("--admin-host", "0.0.0.0"), ("--admin-port", "9000")):
+        with pytest.raises(SystemExit) as excinfo:
+            main_module.main(["--mode", "dev", *flag])
+        assert excinfo.value.code == 2

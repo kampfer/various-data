@@ -210,7 +210,8 @@ def create_app(context: AdminContext) -> FastAPI:
             "ledger_path": str(context.config.ledger_path),
             "started_at": to_iso(context.started_at),
             "admin": {
-                "enabled": context.config.admin.enabled,
+                # 管理服务随进程无条件启动；字段保留恒真以兼容前端
+                "enabled": True,
                 "host": context.config.admin.host,
                 "port": context.config.admin.port,
             },
@@ -377,16 +378,21 @@ def create_app(context: AdminContext) -> FastAPI:
         removed = store.cleanup(cutoff=cutoff, at=to_iso(at))
         return {"ok": True, "removed": removed, "cutoff": cutoff}
 
-    # 日线 K 线数据查询 API（只读 market.db）
-    # 即使 market.db 尚未生成也挂载路由，由处理器返回明确的 503 提示，
+    # 通用数据库同步通道（market / sinaFinancialNews），注册表即「可同步边界」。
+    # 即使库文件尚未生成也挂载路由，由处理器返回明确的 503 提示，
     # 避免远程首次启动时接口表现为 404/不可用。
     market_db = context.market_db_path
     if not market_db.is_absolute():
         market_db = context.config.repo_root / market_db
-    from api.kline import create_kline_router
+    from api.sync import create_sync_router
+    from sync.registry import build_registry as build_sync_registry
 
-    app.include_router(create_kline_router(market_db))
-    logger.info("日线数据 API 已挂载: %s", market_db)
+    app.include_router(
+        create_sync_router(build_sync_registry(context.config, market_db_path=market_db))
+    )
+    logger.info(
+        "数据库同步 API 已挂载: market=%s sinaFinancialNews=%s", market_db, context.config.db_path
+    )
 
     if (context.static_dir / "index.html").exists():
         app.mount(

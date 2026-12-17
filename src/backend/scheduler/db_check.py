@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -17,6 +18,8 @@ from pathlib import Path
 from typing import Literal
 
 from scheduler.config import Config
+
+logger = logging.getLogger("scheduler")
 
 CheckStatus = Literal["ok", "missing", "failed"]
 
@@ -62,6 +65,7 @@ def check_database(path: Path, label: str = "") -> DatabaseCheckResult:
             duration_ms=int((time.perf_counter() - started) * 1000),
         )
 
+    logger.info("启动自检: %s %s 开始 quick_check", label, path)
     conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(str(path), timeout=5)
