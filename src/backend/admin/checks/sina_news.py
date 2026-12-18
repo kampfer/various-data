@@ -1,7 +1,7 @@
 """新浪财经快讯的数据检查：结构约束、字段语义与完整性。
 
 检查项编号与 ``specs/data-quality-check/spec.md`` 对应：
-S1-S4 结构、V1/V3/V5/V8 语义、C2 完整性。报告始终列出全部条目。
+S1/S2/S4 结构、V1/V3/V5 语义、C2/C3 完整性。报告始终列出全部条目。
 """
 
 from __future__ import annotations
@@ -94,50 +94,6 @@ def _check_structure(conn) -> list[CheckItem]:
                 f"{empty_content} 条记录的 content 为 NULL 或空串"
                 if empty_content
                 else "正文均非空"
-            ),
-        )
-    )
-
-    orphans = conn.execute(
-        "SELECT"
-        " (SELECT COUNT(*) FROM sf_news_tag nt LEFT JOIN sf_news n ON n.id = nt.left_id"
-        "  WHERE n.id IS NULL) AS news_side,"
-        " (SELECT COUNT(*) FROM sf_news_tag nt LEFT JOIN sf_tag t ON t.id = nt.right_id"
-        "  WHERE t.id IS NULL) AS tag_side"
-    ).fetchone()
-    orphan_news = int(orphans["news_side"])
-    items.append(
-        CheckItem(
-            code="S3",
-            level="error",
-            title="关联指向不存在的快讯",
-            description="sf_news_tag 的 left_id 在 sf_news 中没有对应记录",
-            metric="orphan_news_links",
-            value=orphan_news,
-            threshold=0,
-            passed=orphan_news == 0,
-            detail=(
-                f"{orphan_news} 条标签关联的 left_id 在 sf_news 中不存在"
-                if orphan_news
-                else "所有标签关联都指向存在的快讯"
-            ),
-        )
-    )
-    orphan_tag = int(orphans["tag_side"])
-    items.append(
-        CheckItem(
-            code="S3",
-            level="error",
-            title="关联指向不存在的标签",
-            description="sf_news_tag 的 right_id 在 sf_tag 中没有对应记录",
-            metric="orphan_tag_links",
-            value=orphan_tag,
-            threshold=0,
-            passed=orphan_tag == 0,
-            detail=(
-                f"{orphan_tag} 条标签关联的 right_id 在 sf_tag 中不存在"
-                if orphan_tag
-                else "所有标签关联都指向存在的标签"
             ),
         )
     )
@@ -278,27 +234,6 @@ def _check_semantics(conn, now_ms: int) -> list[CheckItem]:
         )
     )
 
-    negative_significance = int(
-        conn.execute("SELECT COALESCE(SUM(significance < 0), 0) FROM sf_news").fetchone()[0]
-    )
-    items.append(
-        CheckItem(
-            code="V8",
-            level="error",
-            title="重要度为负",
-            description="significance 为负数，超出当前写入路径的取值",
-            metric="negative_significance",
-            value=negative_significance,
-            threshold=0,
-            passed=negative_significance == 0,
-            detail=(
-                f"{negative_significance} 条记录的 significance 小于 0"
-                if negative_significance
-                else "significance 均不小于 0"
-            ),
-        )
-    )
-
     return items
 
 
@@ -311,7 +246,7 @@ def _completeness_placeholder(detail: str) -> list[CheckItem]:
             level="warning",
             title="时间覆盖空洞",
             description=(
-                f"全库完整小时中逐小时入库量低于全库小时均值的 "
+                f"检查窗口内完整小时中逐小时入库量低于窗口小时均值的 "
                 f"{int(GAP_MIN_RATIO * 100)}%"
             ),
             metric="hole_hours",
@@ -324,7 +259,7 @@ def _completeness_placeholder(detail: str) -> list[CheckItem]:
             code="C2",
             level="warning",
             title="零入库小时",
-            description="全库范围内存在没有任何快讯入库的完整小时",
+            description="检查窗口内存在没有任何快讯入库的完整小时",
             metric="empty_hours",
             value=0,
             threshold=0,
@@ -362,8 +297,14 @@ def _completeness_placeholder(detail: str) -> list[CheckItem]:
     ]
 
 
+# 完整性检查只看最近窗口，避免对全库（可能跨数年）做 GROUP BY。
+COMPLETENESS_WINDOW_DAYS = 30
+# C3 日量检查需要 DAILY_WINDOW_DAYS + DAILY_BASELINE_DAYS = 37 天，留 45 天足够。
+DAILY_QUERY_DAYS = DAILY_WINDOW_DAYS + DAILY_BASELINE_DAYS + 10
+
+
 def _check_hourly_coverage(conn, earliest: int, latest: int) -> list[CheckItem]:
-    """在全库时间范围内逐小时统计，找出零入库与明显偏少的小时。"""
+    """在给定时间范围内逐小时统计，找出零入库与明显偏少的小时。"""
 
     # 只统计完整的小时：排除首尾残缺小时，避免边界误报。
     first_hour = earliest // MS_PER_HOUR + 1
@@ -396,7 +337,7 @@ def _check_hourly_coverage(conn, earliest: int, latest: int) -> list[CheckItem]:
             level="warning",
             title="时间覆盖空洞",
             description=(
-                f"全库完整小时中逐小时入库量低于全库小时均值的 "
+                f"检查窗口内完整小时中逐小时入库量低于窗口小时均值的 "
                 f"{int(GAP_MIN_RATIO * 100)}%"
             ),
             metric="hole_hours",
@@ -404,7 +345,7 @@ def _check_hourly_coverage(conn, earliest: int, latest: int) -> list[CheckItem]:
             threshold=round(threshold, 2),
             passed=hole_hours == 0,
             detail=(
-                f"全库 {len(expected_hours)} 个完整小时中有 {hole_hours} 个低于小时均值 "
+                f"检查窗口内 {len(expected_hours)} 个完整小时中有 {hole_hours} 个低于小时均值 "
                 f"{round(baseline, 2)} 条的 {int(GAP_MIN_RATIO * 100)}%"
                 if hole_hours
                 else f"全部 {len(expected_hours)} 个完整小时均不低于小时均值 "
@@ -415,13 +356,13 @@ def _check_hourly_coverage(conn, earliest: int, latest: int) -> list[CheckItem]:
             code="C2",
             level="warning",
             title="零入库小时",
-            description="全库范围内存在没有任何快讯入库的完整小时",
+            description="检查窗口内存在没有任何快讯入库的完整小时",
             metric="empty_hours",
             value=zero_hours,
             threshold=0,
             passed=zero_hours == 0,
             detail=(
-                f"全库 {len(expected_hours)} 个完整小时中有 {zero_hours} 个没有任何快讯入库"
+                f"检查窗口内 {len(expected_hours)} 个完整小时中有 {zero_hours} 个没有任何快讯入库"
                 if zero_hours
                 else "没有零入库的完整小时"
             ),
@@ -429,10 +370,10 @@ def _check_hourly_coverage(conn, earliest: int, latest: int) -> list[CheckItem]:
     ]
 
 
-def _check_daily_volume(conn, latest: int) -> list[CheckItem]:
+def _check_daily_volume(conn, start_ms: int, end_ms: int) -> list[CheckItem]:
     """以数据最后 7 个完整日为窗口，与前 30 天日中位数比较。"""
 
-    max_day = datetime.fromtimestamp(latest / 1000, TZ).date()
+    max_day = datetime.fromtimestamp(end_ms / 1000, TZ).date()
     last_complete = max_day - timedelta(days=1)
     window_days = [
         last_complete - timedelta(days=offset)
@@ -445,7 +386,8 @@ def _check_daily_volume(conn, latest: int) -> list[CheckItem]:
 
     rows = conn.execute(
         "SELECT date(create_time / 1000, 'unixepoch', '+8 hours') AS d, COUNT(*) AS n"
-        " FROM sf_news WHERE create_time > 0 GROUP BY d"
+        " FROM sf_news WHERE create_time >= ? AND create_time < ? GROUP BY d",
+        (start_ms, end_ms),
     ).fetchall()
     counts = {str(row["d"]): int(row["n"]) for row in rows}
     baseline_values = [counts.get(day.isoformat(), 0) for day in baseline_days]
@@ -512,18 +454,29 @@ def _check_daily_volume(conn, latest: int) -> list[CheckItem]:
     ]
 
 
-def _check_completeness(conn) -> list[CheckItem]:
-    bounds = conn.execute(
+def _check_completeness(conn, now_ms: int) -> list[CheckItem]:
+    # C2 在最近 COMPLETENESS_WINDOW_DAYS 天内取实际 MIN/MAX，
+    # 避免数据不足整个窗口时把不存在的时间段也算成空洞。
+    c2_start = now_ms - COMPLETENESS_WINDOW_DAYS * MS_PER_DAY
+    c2_bounds = conn.execute(
         "SELECT MIN(create_time) AS earliest, MAX(create_time) AS latest"
-        " FROM sf_news WHERE create_time > 0"
+        " FROM sf_news WHERE create_time > 0 AND create_time >= ?",
+        (c2_start,),
     ).fetchone()
-    earliest, latest = bounds["earliest"], bounds["latest"]
-    if not earliest or not latest:
-        return _completeness_placeholder("无入库记录")
+    c2_earliest = c2_bounds["earliest"] if c2_bounds else None
+    c2_latest = c2_bounds["latest"] if c2_bounds else None
+    if not c2_latest:
+        c2_items = _completeness_placeholder(
+            f"最近 {COMPLETENESS_WINDOW_DAYS} 天无入库记录"
+        )[:2]
+    else:
+        c2_items = _check_hourly_coverage(
+            conn, int(c2_earliest), int(c2_latest)
+        )
 
-    return _check_hourly_coverage(conn, int(earliest), int(latest)) + _check_daily_volume(
-        conn, int(latest)
-    )
+    # C3 最近 DAILY_QUERY_DAYS 天足够覆盖窗口 + 基线
+    daily_start = now_ms - DAILY_QUERY_DAYS * MS_PER_DAY
+    return c2_items + _check_daily_volume(conn, daily_start, now_ms)
 
 
 class SinaNewsChecker:
@@ -553,7 +506,7 @@ class SinaNewsChecker:
             items = (
                 _check_structure(conn)
                 + _check_semantics(conn, now_ms)
-                + _check_completeness(conn)
+                + _check_completeness(conn, now_ms)
             )
 
         return CheckReport(

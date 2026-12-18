@@ -111,6 +111,10 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     """只在表缺失时创建，不修改已存在的表结构。"""
 
     conn.executescript(SCHEMA_SQL)
+    # CREATE INDEX IF NOT EXISTS 对已存在的索引无副作用，可幂等执行。
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sf_news_create_time ON sf_news(create_time)"
+    )
 
 
 # ---------------------------------------------------------------- app_state

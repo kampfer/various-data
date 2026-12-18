@@ -84,6 +84,7 @@ CREATE_UNIQUE_INDEX_SQL = (
 class Stats:
     duplicate_groups: int
     duplicate_rows: int
+    null_sina_id: int
     links_to_move: int
     links_to_delete: int
     empty_content: int
@@ -95,6 +96,7 @@ class Stats:
         return [
             f"重复 sina_id 组数: {self.duplicate_groups}",
             f"多余快讯行数: {self.duplicate_rows}",
+            f"sina_id 为空: {self.null_sina_id}",
             f"待迁移关联: {self.links_to_move}",
             f"待删除重复关联: {self.links_to_delete}",
             f"空正文记录: {self.empty_content}",
@@ -104,15 +106,81 @@ class Stats:
         ]
 
 
+def _quote_identifier(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _index_columns(conn: sqlite3.Connection, name: str) -> list[str | None]:
+    quoted = _quote_identifier(name)
+    return [row[2] for row in conn.execute(f"PRAGMA index_info({quoted})")]
+
+
+def _unique_sina_index_names(conn: sqlite3.Connection) -> list[str]:
+    """返回真正约束单列 sina_id 且非部分索引的唯一索引。"""
+
+    names: list[str] = []
+    for row in conn.execute("PRAGMA index_list(sf_news)"):
+        if not row[2] or row[4]:
+            continue
+        if _index_columns(conn, row[1]) == ["sina_id"]:
+            names.append(row[1])
+    return names
+
+
+def has_unique_sina_index(conn: sqlite3.Connection) -> bool:
+    return bool(_unique_sina_index_names(conn))
+
+
+def ensure_unique_sina_index(conn: sqlite3.Connection) -> None:
+    """移除占用同名的无效索引；已有其他有效唯一索引时不重复创建。"""
+
+    named = next(
+        (
+            row
+            for row in conn.execute("PRAGMA index_list(sf_news)")
+            if row[1] == UNIQUE_INDEX
+        ),
+        None,
+    )
+    named_is_valid = (
+        named is not None
+        and bool(named[2])
+        and not named[4]
+        and _index_columns(conn, UNIQUE_INDEX) == ["sina_id"]
+    )
+    if named is not None and not named_is_valid:
+        conn.execute(f"DROP INDEX {_quote_identifier(UNIQUE_INDEX)}")
+
+    if _unique_sina_index_names(conn):
+        return
+    conn.execute(CREATE_UNIQUE_INDEX_SQL)
+
+
+def needs_repair(stats: Stats) -> bool:
+    return (
+        stats.duplicate_groups > 0
+        or stats.empty_content > 0
+        or stats.null_name_tags > 0
+        or stats.orphan_links > 0
+        or not stats.unique_index
+    )
+
+
 def _load_duplicates(conn: sqlite3.Connection):
     """读取重复组涉及的所有快讯行与关联，数据量只有几千行。"""
 
     rows = conn.execute(
         """
-        SELECT n.sina_id, n.id, length(n.content) AS content_len
+        SELECT n.sina_id, n.id,
+               COALESCE(length(n.content), 0) AS content_len,
+               CASE WHEN n.content IS NOT NULL AND TRIM(n.content) <> '' THEN 1 ELSE 0 END
+                   AS has_content
         FROM sf_news n
-        JOIN (SELECT sina_id FROM sf_news GROUP BY sina_id HAVING COUNT(*) > 1) d
-          ON d.sina_id = n.sina_id
+        JOIN (
+            SELECT sina_id FROM sf_news
+            WHERE sina_id IS NOT NULL
+            GROUP BY sina_id HAVING COUNT(*) > 1
+        ) d ON d.sina_id = n.sina_id
         """
     ).fetchall()
     links = conn.execute(
@@ -120,22 +188,30 @@ def _load_duplicates(conn: sqlite3.Connection):
         SELECT n.sina_id, nt.left_id, nt.right_id
         FROM sf_news_tag nt
         JOIN sf_news n ON n.id = nt.left_id
-        JOIN (SELECT sina_id FROM sf_news GROUP BY sina_id HAVING COUNT(*) > 1) d
-          ON d.sina_id = n.sina_id
+        JOIN (
+            SELECT sina_id FROM sf_news
+            WHERE sina_id IS NOT NULL
+            GROUP BY sina_id HAVING COUNT(*) > 1
+        ) d ON d.sina_id = n.sina_id
         """
     ).fetchall()
     return rows, links
 
 
 def _keeper_map(rows, links) -> dict[int, int]:
-    """按「关联最多 → 正文最长 → id 最小」选出每组的保留行。"""
+    """按「有效正文 → 正文最长 → 关联最多 → id 最小」选保留行。"""
 
     link_counts = Counter(row["left_id"] for row in links)
     keepers: dict[int, int] = {}
-    scores: dict[int, tuple[int, int, int]] = {}
+    scores: dict[int, tuple[int, int, int, int]] = {}
     for row in rows:
         sina_id, news_id = row["sina_id"], row["id"]
-        score = (link_counts.get(news_id, 0), row["content_len"], -news_id)
+        score = (
+            row["has_content"],
+            row["content_len"],
+            link_counts.get(news_id, 0),
+            -news_id,
+        )
         if sina_id not in scores or score > scores[sina_id]:
             scores[sina_id] = score
             keepers[sina_id] = news_id
@@ -144,26 +220,29 @@ def _keeper_map(rows, links) -> dict[int, int]:
 
 def _link_counts(keepers: dict[int, int], links) -> tuple[int, int]:
     pairs = {(row["left_id"], row["right_id"]) for row in links}
-    move = 0
+    move_pairs: set[tuple[int, int]] = set()
     delete = 0
     for row in links:
         keeper = keepers[row["sina_id"]]
         if row["left_id"] == keeper:
             continue
         delete += 1
-        if (keeper, row["right_id"]) not in pairs:
-            move += 1
-    return move, delete
+        target = (keeper, row["right_id"])
+        if target not in pairs:
+            move_pairs.add(target)
+    return len(move_pairs), delete
 
 
 def collect_stats(conn: sqlite3.Connection) -> Stats:
     groups = conn.execute(
         "SELECT COUNT(*) FROM ("
-        "SELECT sina_id FROM sf_news GROUP BY sina_id HAVING COUNT(*) > 1)"
+        "SELECT sina_id FROM sf_news WHERE sina_id IS NOT NULL"
+        " GROUP BY sina_id HAVING COUNT(*) > 1)"
     ).fetchone()[0]
     rows = conn.execute(
         "SELECT COALESCE(SUM(n) - COUNT(*), 0) FROM ("
-        "SELECT COUNT(*) AS n FROM sf_news GROUP BY sina_id HAVING COUNT(*) > 1)"
+        "SELECT COUNT(*) AS n FROM sf_news WHERE sina_id IS NOT NULL"
+        " GROUP BY sina_id HAVING COUNT(*) > 1)"
     ).fetchone()[0]
     dup_rows, links = _load_duplicates(conn)
     keepers = _keeper_map(dup_rows, links)
@@ -171,24 +250,25 @@ def collect_stats(conn: sqlite3.Connection) -> Stats:
     empty = conn.execute(
         "SELECT COUNT(*) FROM sf_news WHERE content IS NULL OR TRIM(content) = ''"
     ).fetchone()[0]
+    null_sina = conn.execute(
+        "SELECT COUNT(*) FROM sf_news WHERE sina_id IS NULL"
+    ).fetchone()[0]
     null_tags = conn.execute("SELECT COUNT(*) FROM sf_tag WHERE name IS NULL").fetchone()[0]
     orphans = conn.execute(
         "SELECT COUNT(*) FROM sf_news_tag"
         " WHERE left_id NOT IN (SELECT id FROM sf_news)"
         "    OR right_id NOT IN (SELECT id FROM sf_tag)"
     ).fetchone()[0]
-    index = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (UNIQUE_INDEX,)
-    ).fetchone()
     return Stats(
         duplicate_groups=int(groups),
         duplicate_rows=int(rows),
+        null_sina_id=int(null_sina),
         links_to_move=links_to_move,
         links_to_delete=links_to_delete,
         empty_content=int(empty),
         null_name_tags=int(null_tags),
         orphan_links=int(orphans),
-        unique_index=index is not None,
+        unique_index=has_unique_sina_index(conn),
     )
 
 
@@ -211,10 +291,19 @@ def apply_repair(conn: sqlite3.Connection) -> dict[str, int]:
     """执行清洗并创建唯一索引，返回各步骤影响行数。"""
 
     affected: dict[str, int] = {}
-    dup_rows, links = _load_duplicates(conn)
-    keepers = _keeper_map(dup_rows, links)
     conn.execute("BEGIN IMMEDIATE")
     try:
+        null_sina = conn.execute(
+            "SELECT COUNT(*) FROM sf_news WHERE sina_id IS NULL"
+        ).fetchone()[0]
+        if null_sina:
+            raise ValueError(
+                f"存在 {null_sina} 条 sina_id 为空的快讯，"
+                "无法自动选择保留行或创建唯一索引；请先人工补齐或删除。"
+            )
+
+        dup_rows, links = _load_duplicates(conn)
+        keepers = _keeper_map(dup_rows, links)
         conn.execute(
             "CREATE TEMP TABLE dup_keeper"
             " (sina_id INTEGER PRIMARY KEY, keep_id INTEGER NOT NULL)"
@@ -233,7 +322,7 @@ def apply_repair(conn: sqlite3.Connection) -> dict[str, int]:
         affected["null_tags"] = conn.execute(DELETE_NULL_TAGS_SQL).rowcount
         affected["orphan_links"] = conn.execute(DELETE_ORPHAN_LINKS_SQL).rowcount
 
-        conn.execute(CREATE_UNIQUE_INDEX_SQL)
+        ensure_unique_sina_index(conn)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -262,6 +351,8 @@ def main() -> int:
         print(f"[dry-run] {path}")
         for line in stats.lines():
             print(f"  {line}")
+        if stats.null_sina_id:
+            print("注意：sina_id 为空的记录需人工处理，否则 --apply 会中止。")
         print("未修改数据库。确认后加 --apply（会自动备份）；执行前请停止调度进程。")
         return 0
 
@@ -275,7 +366,14 @@ def main() -> int:
     print(f"[apply] {path}")
     for line in before.lines():
         print(f"  执行前 {line}")
-    if before.duplicate_groups == 0 and before.empty_content == 0 and before.null_name_tags == 0 and before.unique_index:
+    if before.null_sina_id:
+        print(
+            f"存在 {before.null_sina_id} 条 sina_id 为空的快讯，"
+            "无法自动去重或创建唯一索引。"
+        )
+        print("请先人工补齐或删除这些记录，再重新执行 --apply；本次未写入。")
+        return 1
+    if not needs_repair(before):
         print("没有需要处理的数据。")
         return 0
 
@@ -286,7 +384,11 @@ def main() -> int:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 10000")
     try:
-        affected = apply_repair(conn)
+        try:
+            affected = apply_repair(conn)
+        except ValueError as exc:
+            print(f"修复已中止: {exc}")
+            return 1
         after = collect_stats(conn)
     finally:
         conn.close()
@@ -296,7 +398,10 @@ def main() -> int:
         print(f"  {name}: {count}")
     for line in after.lines():
         print(f"  执行后 {line}")
-    print("完成。请重跑数据检查验证 S1/S2/S3/S4。")
+    if after.null_sina_id or needs_repair(after):
+        print("执行后仍有未清理项，或 sina_id 唯一索引未生效，请检查上述统计。")
+        return 1
+    print("完成。请重跑数据检查验证 S1/S2/S4。")
     return 0
 
 

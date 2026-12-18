@@ -18,7 +18,7 @@ from scheduler.store import Store
 
 MS_PER_HOUR = 3_600_000
 MS_PER_DAY = 86_400_000
-ALL_CODES = {"S1", "S2", "S3", "S4", "V1", "V3", "V5", "V8", "C2", "C3"}
+ALL_CODES = {"S1", "S2", "S4", "V1", "V3", "V5", "C2", "C3"}
 
 
 class FakeRunner:
@@ -142,7 +142,7 @@ def test_run_success_report_shape(tmp_path: Path) -> None:
     assert report["scope"]["rows"] == 1
     assert report["scope"]["latest_sina_id"] == 1
     assert report["error"] is None
-    assert len(report["items"]) == 14
+    assert len(report["items"]) == 11
     assert {item["code"] for item in report["items"]} == ALL_CODES
     for item in report["items"]:
         assert item["title"] and item["description"] and item["metric"]
@@ -174,8 +174,6 @@ def test_structure_findings(tmp_path: Path) -> None:
     add_news(conn, 11, now_ms(), content="")  # S2 空正文
     add_news(conn, 12, now_ms(), url="")  # 空链接不检查
     conn.commit()
-    conn.execute("PRAGMA foreign_keys = OFF")
-    conn.execute("INSERT INTO sf_news_tag (left_id, right_id) VALUES (999999, 999999)")  # S3
     bizdb.insert_tag(conn, name="宏观", is_sina_tag=True, sina_id="1")
     bizdb.insert_tag(conn, name="宏观", is_sina_tag=True, sina_id="2")  # S4
     conn.commit()
@@ -186,13 +184,12 @@ def test_structure_findings(tmp_path: Path) -> None:
 
     assert report["status"] == "success"
     found = failed_codes(report)
-    assert {"S1", "S2", "S3", "S4"} <= found
+    assert {"S1", "S2", "S4"} <= found
     levels = {
         (item["code"], item["level"]) for item in report["items"] if not item["passed"]
     }
     assert ("S1", "error") in levels
     assert ("S2", "error") in levels
-    assert ("S3", "error") in levels
     assert ("S4", "warning") in levels
 
 
@@ -239,7 +236,6 @@ def test_semantic_findings(tmp_path: Path) -> None:
     add_news(conn, 24, 0)  # V1 非法时间
     add_news(conn, 26, base - MS_PER_HOUR, url="https://dup.example.com/x")
     add_news(conn, 27, base - MS_PER_HOUR, url="https://dup.example.com/x")  # V5
-    add_news(conn, 28, base - MS_PER_HOUR, significance=-1)  # V8
     conn.commit()
     conn.close()
 
@@ -247,7 +243,7 @@ def test_semantic_findings(tmp_path: Path) -> None:
     report = client.post("/api/checks/sina_news/run").json()
 
     found = failed_codes(report)
-    assert {"V1", "V3", "V5", "V8"} <= found
+    assert {"V1", "V3", "V5"} <= found
     assert "V4" not in {item["code"] for item in report["items"]}
     regress = [
         item
@@ -284,7 +280,7 @@ def test_empty_table_reports_all_items_passed(tmp_path: Path) -> None:
     report = client.post("/api/checks/sina_news/run").json()
 
     assert report["status"] == "success"
-    assert len(report["items"]) == 14
+    assert len(report["items"]) == 11
     assert failed_codes(report) == set()
     assert all(
         "无入库记录" in item["detail"]
