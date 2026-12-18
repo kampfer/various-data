@@ -25,6 +25,8 @@ FRONTEND_DIR = ROOT / "src" / "frontEnd"
 INCLUDE_PATHS = [
     "src/backend",
     "src/frontEnd/dist",
+    # 数据修复脚本需在线上执行；其默认路径以部署包根目录为基准
+    "scripts/repair_sina_duplicates.py",
     "deploy/install.sh",
     "deploy/run.sh",
     "deploy/various-data-scheduler.service.template",

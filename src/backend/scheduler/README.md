@@ -172,13 +172,12 @@ sudo bash deploy/install.sh upgrade    # 重新上传代码后同步依赖并重
 生产切换后观察至少两个整点的快讯抓取、一次 12:00 的 OMO 与一次月度备份；启动日志会打印
 `启动摘要: 补跑=… 丢失=… 待重试=…`。
 
-## 表结构基线
+## 解析回归
 
-业务库表结构以冻结模型为基线：
+OMO 解析规则可用 `data/omo/html` 中的历史样本回归；存在空解析或解析异常时退出码非 0：
 
 ```bash
-uv run --project src/backend python scripts/check_task_schema.py   # 与冻结模型比对 PRAGMA，差异为空时退出码 0
-uv run --project src/backend python scripts/check_omo_parser.py    # 用 data/omo/html 的历史样本回归解析
+uv run --project src/backend python scripts/check_omo_parser.py
 ```
 
 新建库的 `sf_news.sina_id` 带唯一约束，重复写入会被忽略。存量库需先停止调度，再执行修复脚本（默认 dry-run；`--apply` 会先自动备份，再写入）：

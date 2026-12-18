@@ -1,8 +1,6 @@
 """业务库建表与写入语句。
 
-表结构与冻结模型（``src/web/backEnd/app/omo/models.py`` 与
-``app/sinaFinanceNews/models.py``）保持一致，由 ``scripts/check_task_schema.py``
-做基线校验；此后新增字段只在本文件演进。
+业务库表结构统一在本文件维护；新增字段只在本文件演进。
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 """用 data/omo/html 的历史样本回归 OMO 解析规则。
 
-用法：``uv run python scripts/check_omo_parser.py``；存在零漏解析的样本时退出码非 0。
+用法：``uv run --project src/backend python scripts/check_omo_parser.py``；存在零漏解析的样本时退出码非 0。
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT / "src"))
+sys.path.insert(0, str(REPO_ROOT / "src" / "backend"))
 
 from scheduler.tasks.omo import extract  # noqa: E402
 

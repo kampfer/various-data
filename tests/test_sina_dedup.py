@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import runpy
 import sqlite3
 import subprocess
 import sys
@@ -24,6 +25,11 @@ def load_repair_module():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def test_deploy_package_includes_repair_script() -> None:
+    build = runpy.run_path(str(REPO_ROOT / "deploy" / "build_zip.py"))
+    assert "scripts/repair_sina_duplicates.py" in build["INCLUDE_PATHS"]
 
 
 LEGACY_SCHEMA = """
